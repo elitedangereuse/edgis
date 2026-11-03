@@ -61,42 +61,48 @@ Access key is passed as `x-route-key:`, `Authorization: Bearer`, or `?key=`.
    selected members (distinct = revoke/trace individually).
 3. On 2026-11-14 the gate opens automatically — no deploy needed.
 
-## Layer 2 — real Patreon OAuth (TODO, unblocked by credentials)
+## Layer 2 — Patreon via the main site's identity (SHIPPED)
 
-Goal: swap the entitlement *source* so patrons authenticate with Patreon and
-`/route` (plus future gated features) unlock automatically — no code change to
-the endpoints (they already `Depends(require_entitlement(...))`).
+EDGIS does **not** re-implement Patreon OAuth. The main PHP site
+(`elitedangereuselight/patreon.php`) already does the OAuth linking once and
+sets an opaque `ED_LOGGED_CMDR_ID` cookie; satellite apps forward that cookie
+to a site identity endpoint (e.g. `outils/mini-shipinteriors-cmdr.php`, which
+returns `{"cmdr": ..., "patreon": bool}` computed by `patreonCmdrIsSupporter()`
+— the relay key only gates extra fields). EDGIS reuses that exact pattern.
 
-Mirror the existing PHP app (`elitedangereuselight/patreon.php`):
-- **Campaign ID**: `14879976`.
-- **OAuth**: authorize `https://www.patreon.com/oauth2/authorize`, token
-  `https://www.patreon.com/api/oauth2/token`, identity
-  `https://www.patreon.com/api/oauth2/v2/identity`. Scopes (space-sep):
-  `identity identity[email] identity.memberships`.
-- **Identity query**: `include=memberships,memberships.campaign,memberships.currently_entitled_tiers`,
-  `fields[member]=patron_status,currently_entitled_amount_cents,lifetime_support_cents,...`,
-  `fields[tier]=title,amount_cents`.
-- **Entitled** = membership for campaign `14879976` with
-  `patron_status ∈ {active_patron, pending_patron}` and tier ≠ follower.
-  Tier ladder: follower < supporter < elite < triple_elite.
+- `api/patreon_auth.py`: `resolve_patron(request)` reads the shared cookie,
+  calls `EDGIS_IDENTITY_URL`, caches the answer per-worker for
+  `EDGIS_IDENTITY_TTL` seconds, and returns
+  `{"entitled": bool, "name": str, "tier": str|None}` (or `None` for a guest /
+  unreachable site → falls back to the access key).
+- `api/entitlements.py`: the gate dependency is async and calls a registered
+  patron resolver when gated and no valid key is present
+  (`set_patron_resolver`, wired to `patreon_auth.resolve_patron` in
+  `systems.py`). Grant order: public → access key → patron.
+- `GET /auth/me`: `{authenticated, patron, name, tier, login_url}` for the UI.
 
-Build:
-1. `GET /auth/patreon/login` → redirect to authorize (CSRF `state` cookie).
-2. `GET /auth/patreon/callback` → exchange code (httpx), fetch identity,
-   compute entitlement, set a **signed session cookie** (JWT/HMAC — `hmac`
-   is already imported; env `SESSION_SECRET`), redirect back to the app.
-3. Middleware reads the cookie → `request.state.patron = {entitled, tier, name}`.
-   `entitlements._patron_is_entitled` already consumes exactly this shape.
-4. `GET /auth/me` → current entitlement; `POST /auth/logout`.
-5. **Selected-members allowlist** (`PATRON_ALLOWLIST` = Patreon user IDs) for
-   hand-picked non-patrons; carry over the Layer 1 keys as a fallback.
+A patron who linked their account on the main site is therefore recognised in
+EDGIS automatically, with **no new OAuth client, redirect URI, or client
+secret** in this project.
 
-### What only the maintainer can provide
-- Register an OAuth client → `PATREON_CLIENT_ID`, `PATREON_CLIENT_SECRET`
-  (patreon.com/portal/registration/register-clients).
-- Set redirect URI to `https://<prod-domain>/auth/patreon/callback`.
-- Confirm which tier(s) grant access and the prod domain.
-- Generate `SESSION_SECRET`.
+### Config (maintainer)
+| var | meaning |
+|---|---|
+| `EDGIS_IDENTITY_URL` | site identity endpoint returning `{cmdr, patreon}` (empty ⇒ Layer 2 off, key gate only) |
+| `EDGIS_RELAY_KEY` | optional `X-Relay-Key` (not required for the `patreon` flag) |
+| `EDGIS_IDENTITY_TTL` | identity cache seconds (default 60) |
+
+**Requirement:** EDGIS must be served on a domain that carries the
+`ED_LOGGED_CMDR_ID` cookie (same site / parent domain). If EDGIS is ever hosted
+cross-domain, fall back to real OAuth in EDGIS (campaign `14879976`; authorize
+`https://www.patreon.com/oauth2/authorize`, token `.../api/oauth2/token`,
+identity `.../api/oauth2/v2/identity`; scopes
+`identity identity[email] identity.memberships`; entitled = campaign member
+with `patron_status ∈ {active_patron, pending_patron}` and tier ≠ follower).
+
+### Still optional
+- Selected-members allowlist for non-patrons → carried by the Layer 1 access
+  keys for now (hand a key to hand-picked people).
 
 ### Future features that reuse this gate
 Add a row to `FEATURES` and `Depends(require_entitlement("<key>"))`. Nothing
