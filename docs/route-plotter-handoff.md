@@ -133,17 +133,24 @@ the sector prefix or exact name. Fixed: Maia->LV Orionis @60 18 jumps (spansh
 17), @30 42 (was void-stuck); Col 70 Sector systems still blocked, LV Orionis
 free.
 
-Data sources: spansh `requires_permit` snapshot (deep sectors; braben
-`/tmp/permit_full.json`, 10k-count-capped) UNIONed with the EDTS permit-region
-NAMES used only as sector prefixes (no geometry) for the near-bubble regions
-spansh's capped search omits. Regenerate: see the generator in the commit, or
-re-fetch via `/tmp/fetch_permits.py` on braben (polite 3s-spaced pagination).
+Data source (2026-11-04): the curated EDGIS **LoreExplorer** permit tag
+(https://elitedangereuse.github.io/LoreExplorer/#tags=Permit) -- the 128 lore
+entries with the `:Permit:` filetag. Named entries -> `PERMIT_SYSTEMS` (bubble
+systems: Sol, Sirius, Achenar, Shinrarta Dezhra, Vega, ...); procedural /
+"... Sector" / region entries -> `PERMIT_SECTORS` prefixes. This replaced the
+spansh `requires_permit` scrape, which was unreliable (10k count cap; default
+order = deep systems only, bubble absent; adding a sort silently dropped the
+filter). Regenerate: clone elitedangereuse/LoreExplorer, `grep -rl
+"filetags:.*Permit" src/`, take each `#+title:`, split into procedural-sector
+prefixes vs named systems.
 
-Gaps: (1) deep regions outside spansh's 10k sample (e.g. Bleia Eohn) are not
-blocked -> partial deep-rim coverage; a full galaxy permit dump would close it.
-(2) discrete bubble permit SYSTEMS (Sol, Sirius, ...) not individually listed
-(spansh's capped search never returns them). (3) the beam fallback is not
-permit-filtered (rarely hit).
+Coverage: ACCURATE for bubble + near regions (Col 70 Sector = 1163 systems
+blocked; bubble systems blocked; LV Orionis free). PARTIAL for the big deep
+regions: LoreExplorer lists them by a representative system (e.g. "Bleia1 DL-Y
+f26" -> prefix "Bleia1" matches only ~1 DB system), whereas the bulk systems use
+other sector names ("Bleia Eohn" = 714k, not blocked). Closing this needs a
+per-region prefix map or a full galaxy permit dump; deep-rim routes are rare.
+The beam fallback is not permit-filtered (rarely hit).
 
 ### Obstacle routing (validated 2026-11-04)
 
