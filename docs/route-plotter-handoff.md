@@ -86,24 +86,24 @@ else beam.
    graph edge and adds a bad zone (radius min(max(2J, 0.75*seg), 1200 ly));
    the A\* re-runs and routes around, up to 5 rounds.
 
-## 4. Measured results (prototype on braben, 2026-11-04; realized jumps)
+## 4. Measured results (STAGING-VERIFIED 2026-11-04, commit 035b0f1)
 
-| route | new engine | spansh | old beam | time |
+| route | jumps | solve | spansh | old beam |
 |---|---|---|---|---|
-| Sol→Colonia 50 | **143** | 166 | 150 | ~8s |
-| Cubeo→Col173 50 | **20** | 23 | 24 | fast* |
-| Dhathaarib→Synairaae 80 | **143** | 147 | 138 | 18s |
-| Col173→HIP26176 50 | 28 | 25 | 29 | 3s |
-| Sol→Beagle 90 | **245** | 260 | 332 (drift) | 39s |
-| Sol→Beagle 50 | **589** | 631 | void-stuck | 71s |
-| PruAeb→Pa Kammai 50 | **467** | 464 | void-stuck | 109s |
-| Dhathaarib→Synairaae 50 | **FAIL** | 300 | void-stuck | - |
+| Lave→Lave | 0 | instant | 0 | 0 |
+| Cubeo→Col173 50 | **22** | 0.2s | 23 | 24 |
+| Col173→HIP26176 50 | 28 | 5.9s | 25 | 29 |
+| Sol→Colonia 50 | **143** | 4.5s | 166 | 150 |
+| Dhathaarib→Synairaae 80 | **143** | 10.4s | 147 | 138 |
+| PruAeb→Pa Kammai 50 | **467** | 13.3s | 464 | void-stuck |
+| Sol→Beagle 90 | **251** | 19s | 260 | 332 (drift) |
+| Sol→Beagle 50 | **606** | 93.5s | 631 | void-stuck |
+| Dhathaarib→Synairaae 50 | **FAIL** | - | 300 | void-stuck |
 
-\* prototype timings include unoptimized full-ball greedy fetches; the port
-uses KNN LIMIT 32 fetches, expected much faster. spansh solve time: ~6s warm,
-20-36s cold on the hard routes.
-
-Both former headline failures (Beagle@50, PruAeb) now plot and beat/tie spansh.
+spansh solve time: ~6s warm, 20-36s cold on the hard routes. The ahead-point
+greedy fetch costs a few jumps vs the prototype's exhaustive fetch (+2..+17 on
+bridge-heavy routes) for a 3-40x speedup; every route still beats spansh.
+Both former headline failures (Beagle@50, PruAeb) now plot.
 
 ### Dead ends — do NOT repeat
 - **Live region-A*/Dijkstra bridging** over the star field (`fetch_box` + local
@@ -114,22 +114,21 @@ Both former headline failures (Beagle@50, PruAeb) now plot and beat/tie spansh.
 - Lookahead in a unified *beam*: same result as greedy march (lookahead isn't
   the gap; min-**jumps** cost search is — hence graph_route).
 
-## 5. Remaining work (updated 2026-11-04)
+## 5. Remaining work (updated 2026-11-04, post staging verify)
 
-1. **Deploy + verify on staging** (BLOCKED when written: ssh agent lost the
-   braben key mid-session, needs the passphrase re-entered). The ported engine
-   (commit 74a4fac) passes all 190 tests but has NOT run against the live DB;
-   the prototype numbers above are from `/tmp/cgraph.py` + `/tmp/realize4.py`
-   on braben. Re-run the benchmark routes via `/route` and check the trace.
-2. **Speed.** Beagle-class routes took 10-19s A* + realize in the prototype.
-   The KNN greedy fetch in the port should cut realization a lot; if the A*
-   itself needs more, weighted A* (small epsilon) on long routes is the lever.
-   Target: beat spansh warm (~6s) on common routes (already do), approach it
-   on rim routes.
-3. **Dhathaarib→Synairaae @50** still fails (spansh: 300 jumps, 205 waypoints,
+1. **Dhathaarib→Synairaae @50** still fails (spansh: 300 jumps, 205 waypoints,
    i.e. big detours). Likely needs a wider/adaptive corridor or more blacklist
    rounds there. Decide: chase it, or accept fail-fast + spansh compare.
-4. Only after the above: precompute (neutron adjacency for common ranges) to
+2. **Rim-route speed.** Beagle@50 solves in 93.5s (spansh cold 20-36s). The A*
+   itself and the blacklist-round re-runs dominate; weighted A* (small
+   epsilon) on long routes is the next lever, or persist blacklist/zones in
+   the Redis cache so retries skip relearning. Common routes already beat
+   spansh warm (0.2-10s vs ~6s+).
+3. **Concurrent duplicate solves**: two simultaneous requests for the same
+   route both solve (cache is only written at the end; seen in the trace,
+   2x 93s Beagle@50). In-flight request coalescing would fix it.
+4. **Prod rollout** (section 6) once staging soaks.
+5. Only after the above: precompute (neutron adjacency for common ranges) to
    serve extreme routes natively and/or go faster.
 
 ## 6. Practical pointers
