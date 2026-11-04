@@ -114,6 +114,20 @@ Both former headline failures (Beagle@50, PruAeb) now plot.
 - Lookahead in a unified *beam*: same result as greedy march (lookahead isn't
   the gap; min-**jumps** cost search is — hence graph_route).
 
+### Obstacle routing (validated 2026-11-04)
+
+User-tested systems on opposite sides of the empty 100 ly permit sphere around
+HEN 2-333 (Graea Hypue HX-S d4-268 <-> YB-M b11-6) exposed greedy bridging
+"succeeding badly" at low range (20 jumps vs spansh 12 at J=20, wandering
+around the obstacle). Fixed: the capsule min-jumps BFS now also fires when a
+greedy-bridged segment clearly exceeds its analytic estimate, keeping the
+shorter result. After the fix all ranges tie or beat spansh (12/12, 7/9, 5/7,
+2/4), and Calennero->Merope went 17 -> 15 (= spansh). NOTE on permits: we
+avoid the HEN 2-333 zone only because no DB systems exist inside it (nobody
+can visit -> no data). Permit regions that DO have scanned systems (old data,
+Col 70 etc.) would be routed through; a permit-zone exclusion list is future
+work if that matters.
+
 ## 5. Remaining work (updated 2026-11-04, post staging verify)
 
 1. **Dhathaarib→Synairaae @50** still fails (spansh: 300 jumps, 205 waypoints,
