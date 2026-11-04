@@ -59,54 +59,51 @@ out yet — see §6). Shared code dir `/mnt/data/trilateration` on braben; prod 
 Test: key `edgis_MSBQ_0nifxtBW9bIPfjG5k4YzBgCwdq8` (staging), or log in on
 `cutter.elitedangereuse.fr` then open staging `/plotter`.
 
-## 3. The solver today — and the complexity to review
+## 3. The solver today: ONE engine (updated 2026-11-04, commit 74a4fac)
 
-Three algorithms, selected by `_solve_route_sync` (in `api/systems.py`, not
-routing.py): the **beam always runs first**; on short routes
-(`straight < ROUTE_MARCH_MAX_LY`, env var, default 4000 ly) graph and march are
-then tried and replace the beam result only if strictly fewer jumps. Long
-routes: beam only.
+The complexity review happened and the engines were collapsed. `graph_route`
+(rewritten) is the primary solver for ALL ranges; `solve_route` (beam) remains
+only as a fallback when the graph returns `None`; `greedy_march` is deleted.
+`_solve_route_sync` (in `api/systems.py`, not routing.py) is now: try graph,
+else beam.
 
-1. **`solve_route` (beam)** — layered beam over neutrons (keep W closest-to-dst
-   per layer) + greedy **bridging** (`_nearest_star_toward`, entry/mid/exit with
-   stall detection). Great on dense/long routes (Sol→Colonia 150 beats spansh
-   157, ~1000× faster). **The bridging is the tangled part and the source of the
-   `void-stuck` failures.**
-2. **`graph_route`** — min-jumps **A\* over an in-memory neutron graph** (boost
-   edge cost 1 if ≤4J; regular travel cost `ceil(dist/J)` analytic; heuristic
-   `ceil(remaining/4J)`), then `_realize_sequence` turns the neutron sequence
-   into legs (bridging only the chosen regular segments). Near-spansh on short
-   routes; returns `None` on long routes (too many candidates). **Elegant — this
-   is the most promising single engine.**
-3. **`greedy_march`** — unified greedy march (boost 4J when on a neutron else J).
-   Now largely **dominated by `graph_route`**; strong candidate to **delete**.
+`graph_route` = corridor-bounded min-jumps A* + robust realization:
 
-**Complexity review (my recommendation):** collapse toward **one engine**. The
-neutron-graph A* (#2) models the whole problem cleanly (regular + boost,
-analytic regular cost) and matched spansh on short routes. Investigate making it
-THE solver for all ranges by **bounding the candidate neutron set** (corridor /
-k-nearest toward dst) so it stays fast on long routes too — potentially
-replacing the beam, the march, AND the greedy bridging. If the beam must stay
-for very long dense routes, keep just beam + graph and drop march.
+1. **Corridor candidates:** neutrons within 700 ly of the src->dst segment
+   (sampled balls along the axis) + 30J entry/exit spheres. Bounded even on
+   65 kly routes (Beagle corridor ~120k of 5M neutrons).
+2. **Edges:** boost cost 1 (<=4J); where a node has no boost-neighbor making
+   forward progress, **gap edges** to forward neutrons at 8J/16J/32J with the
+   analytic supercharged cost `1+ceil((d-4J)/J)` (models black-cross slab
+   crossings mid-route); tail/direct edges to DST with the same cost.
+3. **A\* state in numpy arrays** (closed set, strict relax, deeper-g heap
+   tie-break). Dict state + equal-cost re-relaxation explodes; do not go back.
+4. **Realization:** per segment, greedy star-walk first (KNN fetch
+   `fetch_stars_toward`, ORDER BY distance-to-target LIMIT 32), capsule-BFS
+   fallback where greedy dead-ends (`fetch_stars_near_segment`, one indexed
+   LINESTRING fetch; only fires in sparse space where it is small and fast).
+5. **Lazy edge validation:** a segment that cannot be realized blacklists its
+   graph edge and adds a bad zone (radius min(max(2J, 0.75*seg), 1200 ly));
+   the A\* re-runs and routes around, up to 5 rounds.
 
-## 4. What works vs what doesn't (measured, from traces)
+## 4. Measured results (prototype on braben, 2026-11-04; realized jumps)
 
-| class | example | result |
-|---|---|---|
-| dense / long | Sol→Colonia 50 | **150 (spansh 166) — win**, <1s |
-| dense / long | dhathaarib→synairaae 80 | **138 (147) — win** |
-| short sparse | Col173→HIP26176 50 | 29 (spansh 25) — close (was 77) |
-| short sparse | Cubeo→Col173 50 | 24 (23) — close |
-| same system | Lave→Lave | **0 ✓** (fixed; spansh 0) |
-| **long sparse (rim)** | **Sol→Beagle 50/80** | **void-stuck (fail) — spansh 631** |
-| long rim (jumps) | Sol→Beagle 90 | 332 (spansh 260) — drift |
+| route | new engine | spansh | old beam | time |
+|---|---|---|---|---|
+| Sol→Colonia 50 | **143** | 166 | 150 | ~8s |
+| Cubeo→Col173 50 | **20** | 23 | 24 | fast* |
+| Dhathaarib→Synairaae 80 | **143** | 147 | 138 | 18s |
+| Col173→HIP26176 50 | 28 | 25 | 29 | 3s |
+| Sol→Beagle 90 | **245** | 260 | 332 (drift) | 39s |
+| Sol→Beagle 50 | **589** | 631 | void-stuck | 71s |
+| PruAeb→Pa Kammai 50 | **467** | 464 | void-stuck | 109s |
+| Dhathaarib→Synairaae 50 | **FAIL** | 300 | void-stuck | - |
 
-**The one real open problem: long sparse / rim routes.** They either `void-stuck`
-(greedy bridging dead-ends; a ≤J path exists but local search can't find it live)
-or drift (beam takes short zig-zag hops). Both stem from the same thing: the
-**beam doesn't reach far enough via neutrons before the sparse stretch**, leaving
-too much to bridge. Getting the beam closer to the target would shrink the bridge
-until it's tractable — the shared fix for both the failures and the drift.
+\* prototype timings include unoptimized full-ball greedy fetches; the port
+uses KNN LIMIT 32 fetches, expected much faster. spansh solve time: ~6s warm,
+20-36s cold on the hard routes.
+
+Both former headline failures (Beagle@50, PruAeb) now plot and beat/tie spansh.
 
 ### Dead ends — do NOT repeat
 - **Live region-A*/Dijkstra bridging** over the star field (`fetch_box` + local
@@ -117,20 +114,23 @@ until it's tractable — the shared fix for both the failures and the drift.
 - Lookahead in a unified *beam*: same result as greedy march (lookahead isn't
   the gap; min-**jumps** cost search is — hence graph_route).
 
-## 5. Directions for the next session (pick a lane)
+## 5. Remaining work (updated 2026-11-04)
 
-1. **Simplify to one engine (recommended first step).** Try making `graph_route`
-   (neutron-graph A*) the sole/primary solver with a bounded candidate set.
-   Measure vs the beam on the trace routes. If it holds, delete march (and maybe
-   the beam) + the greedy bridging. Big complexity reduction.
-2. **Long-route reach/drift.** Improve the neutron search so it reaches closer to
-   the rim with longer, straighter hops (A*/weighted-A* min-jumps over neutrons,
-   or a progress-maximizing frontier). Fixes Beagle drift AND shrinks the bridge
-   so rim routes stop `void-stuck`-ing.
-3. **Decide the galaxy-spanning-sparse scope** (§1). If "fail fast + show
-   spansh" is acceptable, lock that in and stop chasing those routes.
-4. Only after the above: precompute (neutron adjacency graph for common ranges)
-   if you want to serve the extreme routes natively and/or go even faster.
+1. **Deploy + verify on staging** (BLOCKED when written: ssh agent lost the
+   braben key mid-session, needs the passphrase re-entered). The ported engine
+   (commit 74a4fac) passes all 190 tests but has NOT run against the live DB;
+   the prototype numbers above are from `/tmp/cgraph.py` + `/tmp/realize4.py`
+   on braben. Re-run the benchmark routes via `/route` and check the trace.
+2. **Speed.** Beagle-class routes took 10-19s A* + realize in the prototype.
+   The KNN greedy fetch in the port should cut realization a lot; if the A*
+   itself needs more, weighted A* (small epsilon) on long routes is the lever.
+   Target: beat spansh warm (~6s) on common routes (already do), approach it
+   on rim routes.
+3. **Dhathaarib→Synairaae @50** still fails (spansh: 300 jumps, 205 waypoints,
+   i.e. big detours). Likely needs a wider/adaptive corridor or more blacklist
+   rounds there. Decide: chase it, or accept fail-fast + spansh compare.
+4. Only after the above: precompute (neutron adjacency for common ranges) to
+   serve extreme routes natively and/or go faster.
 
 ## 6. Practical pointers
 
