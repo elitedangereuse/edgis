@@ -117,22 +117,33 @@ Both former headline failures (Beagle@50, PruAeb) now plot.
 ### Permit-locked regions (shipped 2026-11-04, commit 3afc656)
 
 Routes never plot a waypoint you'd have to ARRIVE at inside a permit-locked
-region. In Elite a jump is point-to-point (no traversal of in-between systems),
-so this is pure node-level filtering, not geometry-crossing: drop any neutron
-waypoint or bridge star inside a permit sphere; jumps may freely cross one.
-The route's own start/destination are exempt (the commander may hold that
-permit). Data: `api/permit_zones.py`, 28 permit regions as exclusion spheres
-generated from the bundled EDTS (`api/edts/edtslib/pgdata.py`,
-`needs_permit=True`), the authoritative in-repo source; the systems DB has no
-permit flag. `graph_route(locked_mask=, is_locked=)` wired in
-`_solve_route_sync`.
+system. In Elite a jump is point-to-point (no traversal of in-between systems),
+so this is pure node-level filtering by NAME: `graph_route(is_locked=)` drops
+any neutron waypoint or bridge star whose name is locked; jumps may freely cross
+a permit region. Start/destination are exempt (the commander may hold the
+permit).
 
-Covers permit REGIONS (Col 70, Col 121, Witch Head/Horsehead, Bleia, Praei,
-NGC clusters, ...). NOT yet covered: individual bubble permit SYSTEMS (Sol,
-Sirius, Beta Hydri, ...) which are single systems, not regions; needs a named
-list (EDSM showPermit, or spansh's requires_permit snapshot cached on braben
-at /tmp/permit_systems.json). The beam fallback is not permit-filtered (it is
-rarely hit); if it ever matters, thread the same callables in.
+**2026-11-04: switched from geometric spheres to name matching.** The old EDTS
+spheres (28 `needs_permit=True` HARegions) OVER-BLOCKED: the Col 70 Sector sphere
+(514 ly radius) excluded LV Orionis and its whole neighborhood though only 1
+system inside is actually locked, wrecking Maia->LV Orionis (39 jumps vs spansh
+17, void-stuck @30). Now `api/permit_zones.py` holds `PERMIT_SECTORS`
+(procedural sector prefixes) + `PERMIT_SYSTEMS` (named); `is_locked(name)` checks
+the sector prefix or exact name. Fixed: Maia->LV Orionis @60 18 jumps (spansh
+17), @30 42 (was void-stuck); Col 70 Sector systems still blocked, LV Orionis
+free.
+
+Data sources: spansh `requires_permit` snapshot (deep sectors; braben
+`/tmp/permit_full.json`, 10k-count-capped) UNIONed with the EDTS permit-region
+NAMES used only as sector prefixes (no geometry) for the near-bubble regions
+spansh's capped search omits. Regenerate: see the generator in the commit, or
+re-fetch via `/tmp/fetch_permits.py` on braben (polite 3s-spaced pagination).
+
+Gaps: (1) deep regions outside spansh's 10k sample (e.g. Bleia Eohn) are not
+blocked -> partial deep-rim coverage; a full galaxy permit dump would close it.
+(2) discrete bubble permit SYSTEMS (Sol, Sirius, ...) not individually listed
+(spansh's capped search never returns them). (3) the beam fallback is not
+permit-filtered (rarely hit).
 
 ### Obstacle routing (validated 2026-11-04)
 
