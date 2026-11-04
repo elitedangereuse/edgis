@@ -3,7 +3,71 @@
 Written 2026-11-04 to reset with a clear problem statement after a long build
 session. Read this first; then `docs/route-plotter-plan.md` (original algorithm
 notes) and `docs/route-endpoint-plan.md` (endpoint/auth). Memory files:
-`route-plotter`, `neutron-void-slabs`, `patreon-entitlement-layer`.
+`route-plotter`, `route-plotter-tester-feedback`, `neutron-void-slabs`,
+`patreon-entitlement-layer`, `deploy-allowlist-ed3d-gotcha`, `go-easy-on-spansh`.
+
+## 0. CURRENT STATE & ROADMAP (updated 2026-11-05)
+
+**Status: SHIPPED TO PRODUCTION and in external testing.**
+- Prod: https://edgis.elitedangereuse.fr/plotter (edgis.service:8383). Staging:
+  https://edgis-staging.elitedangereuse.fr/plotter (edgis-staging.service:8384).
+  Prod+staging SHARE the code dir `/mnt/data/trilateration` (deploying staging
+  writes the files; the prod deploy mostly just restarts). `ssh braben`.
+- Explorer/tester key: `edgis_EXPL_RD7gDewyKvKLaY2EOwQ6hbA9EX3M` (+ old
+  `edgis_MSBQ_0nifxtBW9bIPfjG5k4YzBgCwdq8`). Deploy: `cd api && bash
+  cicd/deploy.sh staging` then `prod`. deploy.sh = HARDCODED file allowlist
+  (add new files to it or they don't ship, see [[deploy-allowlist-ed3d-gotcha]]).
+  Trace log: braben `/mnt/data/trilateration/route_trace.jsonl` (archives
+  `route_trace-archive-*.jsonl`). Tests: `cd api && ROUTE_PREBUILD=0
+  .venv/bin/python -m pytest tests/ -q` (203 pass). Tester has shared access.
+
+**Engine:** `graph_route` (corridor A* + gap edges + greedy/capsule bridging +
+blacklist reroute), beam fallback. Beats spansh **Neutron Plotter** everywhere;
+beats spansh **Galaxy/exact Plotter** on speed but LOSES it by a few jumps
+(fuel-aware), which is the current frontier (see fuel work below).
+
+**Shipped features:** permit exclusion by NAME (LoreExplorer source, no spheres),
+Caspian 6x supercharge (`supercharge` param + ship selector), phased entitlement
+waves (key now / paid 7 Nov / follower+hunter 13 Nov / public 30 Nov),
+in-flight solve coalescing, full UI pass (index-matched buttons/footer/pill,
+compact toggle, per-row actions, spansh-logo compare, Don't-Panic galaxymap
+preloader, consistent map toolbars, remembered range/ship).
+
+**ACTIVE WORK — fuel-aware routing (task #12, the Galaxy-Plotter-parity play):**
+- DONE + committed: `api/fsd.py` = validated ED FSD fuel model (range grows as
+  the tank empties) + `parse_loadout()` (EDSY/SLEF -> FuelParams, reproduces
+  spansh's exact params) + `simulate_fuel()` (stranding detection: burns fuel,
+  refuels at scoopable KGBFOAM landings, neutrons/white-dwarfs never scoopable).
+  Reverse-engineered from the saved HAR `~/edgis/spansh.co.uk_exact_plotter.har`
+  (request params + Coriolis FSD table in the JS bundle).
+- DECIDED (user 2026-11-05): ship input = **paste EDSY/SLEF** first (FDev-API
+  fetch from elitedangereuse.fr later); **fuel-safe ON by default**, margin =
+  always keep enough fuel to reach the nearest scoopable star (conservative,
+  never stranded).
+- TODO next: (1) **engine enforcement** — realizer uses `simulate_fuel` to keep
+  the margin, never commit a neutron boost that would strand before a scoopable
+  star, insert a scoop stop when a chain runs too long (this is the no-stranding
+  guarantee). (2) **UI + endpoint** — paste-ship field (auto-fills range, enables
+  fuel-awareness) + default-on "Fuel-safe" checkbox; thread ship params through
+  `/route`. Later: use range-grows-as-fuel-burns so later jumps stretch (the
+  Galaxy Plotter's jump-count edge).
+
+**REMAINING BACKLOG (don't lose these):**
+- Task #13: **FSD synthesis** option (basic/standard/premium injection boosts),
+  UI toggle, default off. Distinct from neutron supercharge.
+- Task #8: **Caspian tier-2 white-dwarf nodes** (3x WD boost) — needs a 2nd
+  index of white dwarfs; the real spansh differentiator.
+- Task #11: Beagle@50 **speed** (~45s) POSTPONED (jump count > time; bottleneck
+  is realization not the A*; weighted A* rejected).
+- **Permit deep-region gap**: LoreExplorer lists deep regions by one
+  representative system, so "Bleia Eohn" (714k) etc. aren't blocked; near-bubble
+  is accurate. Close with a per-region prefix map or a galaxy permit dump.
+- **Entitlement waves dependency**: follower+hunter waves are dormant until
+  `~/ed/outils/edgis-cmdr.php` returns `tier` / `hunter_submissions`
+  ([[galactic-hunters-access]]); hunter award also needs a notification channel.
+- **Dhathaarib->Synairaae @50** fails (galaxy-spanning sparse pocket; precompute
+  class, out of scope for live solving).
+- Future: FDev-API SLEF generation; EDMC plugin for live fuel + live re-route.
 
 ## 1. The problem (one line)
 
