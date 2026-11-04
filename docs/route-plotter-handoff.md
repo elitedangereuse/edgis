@@ -114,6 +114,26 @@ Both former headline failures (Beagle@50, PruAeb) now plot.
 - Lookahead in a unified *beam*: same result as greedy march (lookahead isn't
   the gap; min-**jumps** cost search is — hence graph_route).
 
+### Permit-locked regions (shipped 2026-11-04, commit 3afc656)
+
+Routes never plot a waypoint you'd have to ARRIVE at inside a permit-locked
+region. In Elite a jump is point-to-point (no traversal of in-between systems),
+so this is pure node-level filtering, not geometry-crossing: drop any neutron
+waypoint or bridge star inside a permit sphere; jumps may freely cross one.
+The route's own start/destination are exempt (the commander may hold that
+permit). Data: `api/permit_zones.py`, 28 permit regions as exclusion spheres
+generated from the bundled EDTS (`api/edts/edtslib/pgdata.py`,
+`needs_permit=True`), the authoritative in-repo source; the systems DB has no
+permit flag. `graph_route(locked_mask=, is_locked=)` wired in
+`_solve_route_sync`.
+
+Covers permit REGIONS (Col 70, Col 121, Witch Head/Horsehead, Bleia, Praei,
+NGC clusters, ...). NOT yet covered: individual bubble permit SYSTEMS (Sol,
+Sirius, Beta Hydri, ...) which are single systems, not regions; needs a named
+list (EDSM showPermit, or spansh's requires_permit snapshot cached on braben
+at /tmp/permit_systems.json). The beam fallback is not permit-filtered (it is
+rarely hit); if it ever matters, thread the same callables in.
+
 ### Obstacle routing (validated 2026-11-04)
 
 User-tested systems on opposite sides of the empty 100 ly permit sphere around
