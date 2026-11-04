@@ -45,7 +45,9 @@ out yet — see §6). Shared code dir `/mnt/data/trilateration` on braben; prod 
   `POST /admin/route/rebuild-index`. UI at `/plotter`.
 - **Entitlement gate** (`api/entitlements.py`): key + date cutover now, Patreon
   cookie (Layer 2) wired. Early-access until `ROUTE_PUBLIC_AFTER=2026-11-14`.
-- **Redis full-route cache** (keyed incl. range + index version). ~37× on hits.
+- **Redis full-route cache** (keyed incl. range + "index version" = the neutron
+  *count*, so a rebuild landing on the same count could serve stale hits).
+  ~37× on hits.
 - **Trace log** `/mnt/data/trilateration/route_trace.jsonl` (ok/void-stuck/
   not-found/warming/spansh) — the primary debugging tool, grep it.
 - **Solver** `api/routing.py`: in-memory `NeutronIndex` (cKDTree of ~5M
@@ -59,8 +61,11 @@ Test: key `edgis_MSBQ_0nifxtBW9bIPfjG5k4YzBgCwdq8` (staging), or log in on
 
 ## 3. The solver today — and the complexity to review
 
-Three algorithms, with `_solve_route_sync` taking **min(beam, graph, march)**
-for short routes (`straight < 4000 ly`), beam only for long:
+Three algorithms, selected by `_solve_route_sync` (in `api/systems.py`, not
+routing.py): the **beam always runs first**; on short routes
+(`straight < ROUTE_MARCH_MAX_LY`, env var, default 4000 ly) graph and march are
+then tried and replace the beam result only if strictly fewer jumps. Long
+routes: beam only.
 
 1. **`solve_route` (beam)** — layered beam over neutrons (keep W closest-to-dst
    per layer) + greedy **bridging** (`_nearest_star_toward`, entry/mid/exit with
