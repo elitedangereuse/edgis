@@ -52,7 +52,17 @@ preloader, consistent map toolbars, remembered range/ship).
   report on top of the cached route) and `POST /route/ship` (parse-only). GET
   `/route` unchanged. UI: "Ship & fuel" paste field (auto-fills range), fuel-safe
   toggle, per-route fuel verdict line. `fsd.py` added to deploy.sh allowlist.
-  212 tests pass. NOT yet deployed to staging.
+  Also shipped (commits 762fc41 UI/export, parse hardening, 403 render fix):
+  spansh-format JSON export, results table restyled to the neighbors palette +
+  sticky-header bleed fix, parse_loadout never raises (422 not 500), ship-import
+  errors show the message not "[object Object]". 213 tests pass.
+  DEPLOYED to staging + prod 2026-11-05, end-to-end verified (GET source_coords,
+  POST /route/ship incl. 422 hardening, POST /route fuel report, UI markers).
+  GOTCHA LIVED OUT: a `deploy.sh staging` writes static files to the SHARED
+  `/mnt/data/trilateration`, so the new UI went live on prod immediately while
+  prod's Python was still old (POST endpoints 404/405) -- prod needed an
+  `edgis.service` restart (`deploy.sh prod`) to match. Restart both when a change
+  spans static + Python.
 - TODO next: (1) **engine enforcement** — realizer uses `simulate_fuel` to keep
   the margin, never commit a neutron boost that would strand before a scoopable
   star, insert a scoop stop when a chain runs too long (this is the no-stranding
@@ -71,6 +81,12 @@ preloader, consistent map toolbars, remembered range/ship).
     either terminology (the post-neutron "supercharged" leg lands on a K) or a
     real `mainstar` data mismatch. Need the tester's system name to diagnose
     (compare `systems_big.mainstar` vs EDSM). Awaiting their example.
+  - *Pre-existing 500 (found 2026-11-05, NOT from the fuel work):* `Cubeo ->
+    "Col 173 Sector CK-Q d5-54" @50` returns HTTP 500 on BOTH prod and staging
+    (prod's pre-fuel code 500s too, so it predates these changes). Other routes
+    from Cubeo (e.g. ->Colonia) are fine. Likely an unhandled exception in the
+    solve/resolve for that specific endpoint (should be a clean 422/404). Repro:
+    `GET /route?from=Cubeo&to=Col%20173%20Sector%20CK-Q%20d5-54&range=50`.
   - *spansh-format JSON export* — DONE 2026-11-05 (commit 762fc41): client-side
     "Export JSON" button emits spansh's neutron result shape (source first,
     neutron stops + dest, total_jumps excl. source); backend adds source_coords.
