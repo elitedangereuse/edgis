@@ -63,15 +63,27 @@ preloader, consistent map toolbars, remembered range/ship).
   prod's Python was still old (POST endpoints 404/405) -- prod needed an
   `edgis.service` restart (`deploy.sh prod`) to match. Restart both when a change
   spans static + Python.
-- TODO next: (1) **engine enforcement** — realizer uses `simulate_fuel` to keep
-  the margin, never commit a neutron boost that would strand before a scoopable
-  star, insert a scoop stop when a chain runs too long (this is the no-stranding
-  guarantee; `fuel_safe` currently only REPORTS, the verdict line says so).
-  Needs a scoopable-star DB fetch (KGBFOAM `mainstar`) wired like the other
-  `fetch_*` closures in `_solve_route_sync`; benchmark vs spansh before the
-  tester sees it (don't regress the proven geometry). Later: use
-  range-grows-as-fuel-burns so later jumps stretch (the Galaxy Plotter's
-  jump-count edge).
+- DONE + DEPLOYED (2026-11-05, staging+prod): **engine enforcement** — the real
+  fuel-safe guarantee. `fsd.enforce_fuel_safety` walks the realized legs tracking
+  the exact tank and, before any jump that would leave < one-jump reserve ahead
+  of a non-scoopable landing (or that the tank can't afford), diverts to the
+  nearest scoopable KGBFOAM star and back (two normal jumps, always valid since
+  low fuel = long range), refuelling. `_enforce_fuel_sync` (systems.py) runs it
+  as a DB post-step on the cached, ship-agnostic route (scoopable fetch =
+  `systems_big WHERE mainstar ~ '^[KGBFOAM]'`, nearest-first, permit-aware),
+  recomputes totals, attaches `fuel.scoop_stops`+`enforced`. POST /route threads
+  `fuel_safe`. Proven geometry untouched: safe routes pass through unchanged,
+  sparse no-scoopable regions reported honestly (safe=false/unsafe_at). VERIFIED
+  LIVE: Cobra Sol->Colonia report-only strands@31 (min_fuel -1.28) -> enforced
+  169 jumps (143 + 13 scoop stops x2), safe, min_fuel 3.18; Lave->Leesti enforced
+  = 0 stops (no bloat). UI verdict shows "N scoop stops added".
+- TODO next: **fuel-model extensions** (tester's Galaxy-Plotter parity points):
+  secondary tanks (Main-only today), a never-consumed reserve param, cargo
+  mass, refuel-at-last-moment; and **range-grows-as-fuel-burns IN THE PLANNER**
+  so later jumps stretch (the Galaxy Plotter's jump-count edge; enforcement +
+  the model exist, the A* still plans at a fixed range). The +2-jumps-per-detour
+  enforcement is conservative; a +1 variant (scoop forward to the next neutron
+  when reachable) is a later optimization.
 
 **REMAINING BACKLOG (don't lose these):**
 - **Tester batch 2 (2026-11-05), not yet scheduled:**
@@ -81,12 +93,14 @@ preloader, consistent map toolbars, remembered range/ship).
     either terminology (the post-neutron "supercharged" leg lands on a K) or a
     real `mainstar` data mismatch. Need the tester's system name to diagnose
     (compare `systems_big.mainstar` vs EDSM). Awaiting their example.
-  - *Pre-existing 500 (found 2026-11-05, NOT from the fuel work):* `Cubeo ->
-    "Col 173 Sector CK-Q d5-54" @50` returns HTTP 500 on BOTH prod and staging
-    (prod's pre-fuel code 500s too, so it predates these changes). Other routes
-    from Cubeo (e.g. ->Colonia) are fine. Likely an unhandled exception in the
-    solve/resolve for that specific endpoint (should be a clean 422/404). Repro:
-    `GET /route?from=Cubeo&to=Col%20173%20Sector%20CK-Q%20d5-54&range=50`.
+  - *Pre-existing 500* — FIXED + DEPLOYED 2026-11-05. Root cause: EDTS predicts
+    a `Vector3` whose `__bool__` returns a float, so `_resolve_route_endpoint`'s
+    truthiness check `and getattr(sys_obj,"position",None)` raised TypeError ->
+    500 on ANY not-in-DB procedural destination resolved via EDTS. Fixed with
+    `is not None`. (Minor leftover, NOT a bug: EDTS normalizes a mismatched input
+    name to the canonical system at those boxel coords -- "Col 173 Sector CK-Q
+    d5-54" resolves+labels as "Flyua Dryoae ZQ-K d9-54". Worth surfacing in the
+    UI someday that the destination was renamed; not urgent.)
   - *spansh-format JSON export* — DONE 2026-11-05 (commit 762fc41): client-side
     "Export JSON" button emits spansh's neutron result shape (source first,
     neutron stops + dest, total_jumps excl. source); backend adds source_coords.
