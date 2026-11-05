@@ -44,13 +44,24 @@ preloader, consistent map toolbars, remembered range/ship).
   fetch from elitedangereuse.fr later); **fuel-safe ON by default**, margin =
   always keep enough fuel to reach the nearest scoopable star (conservative,
   never stranded).
+- DONE + committed (2026-11-05, commit 98f2834): **UI + endpoint plumbing +
+  fuel analysis**. `fsd.fuel_report` (safe/stranded verdict with a 1-jump divert
+  margin) + `fsd.ship_summary` (parse-only). Endpoint: solve core refactored into
+  `_solve_route_cached` (shared, SHIP-AGNOSTIC geometry cache + coalescing); new
+  `POST /route` (SLEF `loadout` + `fuel_safe` in a JSON body -> attaches a fuel
+  report on top of the cached route) and `POST /route/ship` (parse-only). GET
+  `/route` unchanged. UI: "Ship & fuel" paste field (auto-fills range), fuel-safe
+  toggle, per-route fuel verdict line. `fsd.py` added to deploy.sh allowlist.
+  212 tests pass. NOT yet deployed to staging.
 - TODO next: (1) **engine enforcement** — realizer uses `simulate_fuel` to keep
   the margin, never commit a neutron boost that would strand before a scoopable
   star, insert a scoop stop when a chain runs too long (this is the no-stranding
-  guarantee). (2) **UI + endpoint** — paste-ship field (auto-fills range, enables
-  fuel-awareness) + default-on "Fuel-safe" checkbox; thread ship params through
-  `/route`. Later: use range-grows-as-fuel-burns so later jumps stretch (the
-  Galaxy Plotter's jump-count edge).
+  guarantee; `fuel_safe` currently only REPORTS, the verdict line says so).
+  Needs a scoopable-star DB fetch (KGBFOAM `mainstar`) wired like the other
+  `fetch_*` closures in `_solve_route_sync`; benchmark vs spansh before the
+  tester sees it (don't regress the proven geometry). Later: use
+  range-grows-as-fuel-burns so later jumps stretch (the Galaxy Plotter's
+  jump-count edge).
 
 **REMAINING BACKLOG (don't lose these):**
 - Task #13: **FSD synthesis** option (basic/standard/premium injection boosts),
