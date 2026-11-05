@@ -71,8 +71,11 @@ preloader, consistent map toolbars, remembered range/ship).
     either terminology (the post-neutron "supercharged" leg lands on a K) or a
     real `mainstar` data mismatch. Need the tester's system name to diagnose
     (compare `systems_big.mainstar` vs EDSM). Awaiting their example.
-  - *spansh-format JSON export* (easy win) — emit the route in spansh's JSON
-    shape so it loads into existing 3rd-party tools (JSON only, not CSV).
+  - *spansh-format JSON export* — DONE 2026-11-05 (commit 762fc41): client-side
+    "Export JSON" button emits spansh's neutron result shape (source first,
+    neutron stops + dest, total_jumps excl. source); backend adds source_coords.
+    Verified field-for-field vs a saved spansh result. Also this commit: results
+    table restyled to the neighbors palette + fixed the sticky-header icon bleed.
   - *Galaxy-Plotter fuel parity details* — secondary tanks (we use Main only);
     "refuel only at the last moment"; a never-consumed fuel reserve param; cargo
     (soute) mass when a fit is loaded; count non-main-star neutrons/scoopables
