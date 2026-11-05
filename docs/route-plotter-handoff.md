@@ -64,10 +64,27 @@ preloader, consistent map toolbars, remembered range/ship).
   jump-count edge).
 
 **REMAINING BACKLOG (don't lose these):**
+- **Tester batch 2 (2026-11-05), not yet scheduled:**
+  - *Possible boost-label bug* — tester saw "Boost" before a K-star system with
+    no neutron on the in-game system map. Our index is `mainstar IN ('N',
+    'Neutron Star')` so waypoints are main-star neutrons by our data; likely
+    either terminology (the post-neutron "supercharged" leg lands on a K) or a
+    real `mainstar` data mismatch. Need the tester's system name to diagnose
+    (compare `systems_big.mainstar` vs EDSM). Awaiting their example.
+  - *spansh-format JSON export* (easy win) — emit the route in spansh's JSON
+    shape so it loads into existing 3rd-party tools (JSON only, not CSV).
+  - *Galaxy-Plotter fuel parity details* — secondary tanks (we use Main only);
+    "refuel only at the last moment"; a never-consumed fuel reserve param; cargo
+    (soute) mass when a fit is loaded; count non-main-star neutrons/scoopables
+    only when near arrival (~100 Ls). Fold into the fuel model/enforcement.
 - Task #13: **FSD synthesis** option (basic/standard/premium injection boosts),
-  UI toggle, default off. Distinct from neutron supercharge.
+  UI toggle, default off. Distinct from neutron supercharge. Tester asks: pick a
+  MAX synth level; per-jump show the MINIMUM level needed (don't waste a premium
+  where basic passes); show TOTAL route materials with a squadron-bonus toggle.
 - Task #8: **Caspian tier-2 white-dwarf nodes** (3x WD boost) — needs a 2nd
-  index of white dwarfs; the real spansh differentiator.
+  index of white dwarfs; the real spansh differentiator. NOTE 2026-11-05: tester
+  rates this LOW value (jumponium beats x3, WDs dangerous, few results); keep on
+  roadmap but don't prioritize.
 - Task #11: Beagle@50 **speed** (~45s) POSTPONED (jump count > time; bottleneck
   is realization not the A*; weighted A* rejected).
 - **Permit deep-region gap**: LoreExplorer lists deep regions by one
