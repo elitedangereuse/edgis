@@ -52,6 +52,31 @@ EDGIS route and copies the next neutron stop to the clipboard; "Open plotter"
 opens `/?tool=route&from=&to=&cargo=`. Needs the access key in prefs. See
 [[edmc-plugin]]. NEXT: backend relay for one-click loadout auto-fill.
 
+- **FIXED 2026-11-06 (plugin commit 47599ed):** tester's "EDGIS 8 jumps vs game
+  6" (Kaupolock->Maia) was NOT the solver -- server returns 6 for the real
+  inputs. EDMC does not replay the login `Loadout` to plugins during startup
+  catch-up, so an EDMC attached mid-flight had no fit and the plugin silently
+  plotted at `range=50` (-> 8). Fix: persist the fit to EDMC config + restore on
+  start (ShipID-guarded) + UI tells the user to relog when no fit. Verified
+  live. Alt fit sources (cAPI, monitor.ship, Status/ModulesInfo.json) all lack
+  the mass/range aggregates `parse_loadout` needs; the `Loadout` event is the
+  only complete live source. Detail + ruled-out paths in [[edmc-plugin]].
+
+- **LIVE-TEST BATCH 2026-11-06 (plugin commit 129cf4e):** sticky destination
+  (holds the final system across neutron hops; captured at plot time, not from
+  the dashboard); boost-aware `next_waypoint` (when the first jump is
+  `type=="boost"`, copy that jump's target so the supercharge lands where EDGIS
+  planned, not a far next-neutron); clipboard fix for WINE/Proton (Tk serves a
+  stale value to the game -> also push to xclip/wl-copy); UI polish (tk.Button
+  for theming, EDGIS logo, trimmed status line, per-route debug log). All
+  verified in a real Synuefe->Legacy neutron run. Detail in [[edmc-plugin]].
+- **BACKLOG -- supercharge carry (Buckyball carrier):** supercharge persists
+  through dock + fleet-carrier jump, so you can be charged in a NON-neutron
+  system. Plotter only boosts from neutron sources -> misses it. Plugin can
+  detect it (JetConeBoost sets charge+mult, FSDJump consumes, CarrierJump/Docked
+  keep it); backend needs a boosted source edge in `graph_route` + cache-key
+  plumbing. Niche; not built. Detail in [[edmc-plugin]].
+
 **NEXT / open (priority order):**
 1. **White-dwarf boost support (task #8)** -- the live test proved it: the game's
    2-jump route to Lave used **LP 790-29 (a DQ white dwarf, ~85 ly boosted hop)**;
