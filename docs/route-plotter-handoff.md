@@ -6,7 +6,64 @@ notes) and `docs/route-endpoint-plan.md` (endpoint/auth). Memory files:
 `route-plotter`, `route-plotter-tester-feedback`, `neutron-void-slabs`,
 `patreon-entitlement-layer`, `deploy-allowlist-ed3d-gotcha`, `go-easy-on-spansh`.
 
-## 0. CURRENT STATE & ROADMAP (updated 2026-11-05)
+## 0. CURRENT STATE & ROADMAP (updated 2026-11-06)
+
+### SESSION HANDOFF 2026-11-06 (read this first)
+
+All work below is **committed and DEPLOYED** (staging+prod) unless noted. Memory:
+read `[[edmc-plugin]]` and `[[route-plotter-tester-feedback]]` too.
+
+**Fuel-aware routing — shipped:**
+- `api/fsd.py`: model + `parse_loadout(slef, cargo)` + `simulate_fuel` +
+  `fuel_report` + `enforce_fuel_safety` (scoop-stop insertion = the no-stranding
+  guarantee; inserts a divert-to-nearest-scoopable-and-back, +2 jumps/detour).
+  **Cargo-aware**: `FuelParams.cargo` folds into mass (verified Cobra 6t ->
+  67.72->65.9 ly).
+- Endpoint: `POST /route` (SLEF `loadout` + `cargo` + `fuel_safe`, runs
+  enforcement in `_enforce_fuel_sync` on the cached ship-agnostic geometry),
+  `POST /route/ship` (parse-only, cargo-aware), `POST /spansh/galaxy-route`
+  (spansh exact plotter, `refuel_every_scoopable=0` = optimal mode, cargo folded
+  into base_mass). `GET /route` unchanged. 214 tests pass.
+- Fixed pre-existing 500: EDTS `Vector3.__bool__` returns a float ->
+  `_resolve_route_endpoint` truthiness check crashed on any not-in-DB procedural
+  dest; now `is not None`.
+
+**Plotter is now EMBEDDED in the index** (not a separate page). `/` Tools menu ->
+"Route plotting" shows an iframe to `/plotter?embed=1` (transparent body, glass
+blends with the index). `/plotter` redirects to `/?tool=route`. Deep-link params
+`?tool=route&from=&to=&cargo=` pre-fill (index forwards them to the iframe). UI
+redone to match the index: From/To stacked with blue arrow icons (from.svg/to.svg
+in ~/edgis), Range+Supercharge row, one bottom actions row (Plot / vs Neutron /
+vs Galaxy -- vs Galaxy only shows with a SLEF), flat results table matching the
+neighbors tool (white header, visible action buttons), spansh compare labelled
+"Neutron Plotter" / "Galaxy Plotter" + trace `tool=` field, compare line above
+the actions, early-access key moved into the top banner (collapses once set),
+thin "access via key/Patreon/hunter" indicator (auto-hides when public), EDGIS
+hero-logo animates while plotting, Plot button warming-spinner + self-reactivate
+poll, ship name on the Ship & fuel summary, Cargo (t) field.
+
+**EDMC plugin (NEW project, its own git repo):**
+`~/.local/share/EDMarketConnector/plugins/EDGIS-plugin/` -- copied from the
+SCO/Icarus plugin, stripped, package renamed `edgisplotter` (the
+`elitedangereuse` name collided with the SCO Cooldown plugin -> rendered twice).
+Reads live system/loadout/cargo/fuel + the targeted system (`Status.json`
+`Destination`, `Body==0` = a remote system). "Plot & copy next ★" computes the
+EDGIS route and copies the next neutron stop to the clipboard; "Open plotter"
+opens `/?tool=route&from=&to=&cargo=`. Needs the access key in prefs. See
+[[edmc-plugin]]. NEXT: backend relay for one-click loadout auto-fill.
+
+**NEXT / open (priority order):**
+1. **White-dwarf boost support (task #8)** -- the live test proved it: the game's
+   2-jump route to Lave used **LP 790-29 (a DQ white dwarf, ~85 ly boosted hop)**;
+   EDGIS is neutron-only -> 3 jumps. Add white dwarfs as boost nodes (3x on the
+   Caspian) to match the game. THE routing win now.
+2. EDMC plugin **loadout relay** (POST state keyed by key -> plotter "Load from
+   game") for full one-click auto-fill; then plugin auto-update.
+3. Range-grows-as-fuel-burns IN THE PLANNER + the tester's mode-0 algorithm
+   (refuel-only-when-needed, prefer neutron+scoopable); reserve/margin param.
+4. FSD synthesis (#13), refuel-mode UI toggle, live current-fuel (plugin).
+
+### earlier state
 
 **Status: SHIPPED TO PRODUCTION and in external testing.**
 - Prod: https://edgis.elitedangereuse.fr/plotter (edgis.service:8383). Staging:
