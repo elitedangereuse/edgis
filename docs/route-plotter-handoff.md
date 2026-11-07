@@ -6,9 +6,36 @@ notes) and `docs/route-endpoint-plan.md` (endpoint/auth). Memory files:
 `route-plotter`, `route-plotter-tester-feedback`, `neutron-void-slabs`,
 `patreon-entitlement-layer`, `deploy-allowlist-ed3d-gotcha`, `go-easy-on-spansh`.
 
-## 0. CURRENT STATE & ROADMAP (updated 2026-11-06)
+## 0. CURRENT STATE & ROADMAP (updated 2026-11-07)
 
-### SESSION HANDOFF 2026-11-06 (read this first)
+### SESSION HANDOFF 2026-11-07 (read this first)
+
+Three fixes from tester feedback; committed + DEPLOYED (staging+prod). See memory
+`[[fsd-reserve-mass]]`.
+
+1. **FSD range now matches EDSY/the game exactly (reserve-mass bug).** Jump mass
+   is `UnladenMass + main_fuel + cargo`; the reserve tank is NOT counted. We were
+   adding it (`base_mass = unladen + reserve`), so every advertised range ran
+   ~0.49 t heavy vs EDSY (tester's discrepancy: our 67.58/60.34 vs EDSY
+   67.72/60.45). Verified to 6 decimals against the game's own `MaxJumpRange`
+   field and EDSY's `getJumpDistance` (source in `~/edgis/edsy.org.har`). Fix:
+   `fsd.parse_loadout` sets `base_mass = unladen` (reserve kept as `reserve_size`
+   only). spansh's frontend uses the other convention (folds reserve into
+   base_mass), so `/spansh/galaxy-route` in `systems.py` adds `reserve_size` back
+   to stay apples-to-apples. Also fixed two `FSD_TABLE` optmass typos (SCO 6A
+   `2.0`->`2000.0`, 7A `3.0`->`3000.0`; only bit un-engineered drives since the
+   FSDOptimalMass modifier normally overrides). Tests tightened to assert the
+   exact EDSY values; 224 pass.
+2. **Supercharge dropdown colors.** The native `<select>` popup rendered the
+   unselected option as near-invisible light text on the UA's white. `route-panel.css`
+   now forces dark bg + light text on every `#panel-route select option`.
+3. **Export: one button + format picker (JSON/CSV).** Replaced the single
+   "Export JSON" button with an Export button + a format `<select>` (spansh JSON /
+   CSV), format persisted in localStorage. New `toCsvRoute` emits a full per-jump
+   CSV (source row first, RFC-quoted). "Copy route" unchanged (clipboard, not a
+   download).
+
+### SESSION HANDOFF 2026-11-06
 
 All work below is **committed and DEPLOYED** (staging+prod) unless noted. Memory:
 read `[[edmc-plugin]]` and `[[route-plotter-tester-feedback]]` too.
