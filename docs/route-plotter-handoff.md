@@ -8,7 +8,68 @@ notes) and `docs/route-endpoint-plan.md` (endpoint/auth). Memory files:
 
 ## 0. CURRENT STATE & ROADMAP (updated 2026-11-07)
 
-### SESSION HANDOFF 2026-11-07 (read this first)
+### NEXT SESSION: START HERE (handoff 2026-11-07, end of a long session)
+
+**User will START with the deferred BODY-CARD items** (lookup tool, in
+`index.html` `renderBodyDetailCard`):
+1. Render MATERIALS with grade icons like the sysmap does (reuse
+   `static/js/sysmap_materials.js` + `sysmap.js` material rendering) instead of
+   the raw JSON block the card shows now.
+2. Render `parents` as a clickable TREE (each body clickable ->
+   `fetchBodyDetails`).
+   GOTCHA: `index.html`'s `tailwind.css` is PURGED (no `grid-cols-2/3`, limited
+   arbitrary values), so the card uses INLINE styles on purpose; keep doing that.
+   The card already does: friendly star type (`getHumanReadableStarType`, trailing
+   " Star" stripped), humanized labels, number separators, readable colors, a
+   Back button (`backToBodiesList`).
+
+**Then the route-plotter OPEN WORK, priority order:**
+
+A. **SCOOP-STOP PREFERS NEUTRON+SCOOPABLE** (bounded fuel fix; likely recovers
+   most of the tester's 46->43 gap; does NOT need the full planner). User's
+   design: two cases -- (1) scoop at a system whose PRIMARY is scoopable KGBFOAM
+   WITH a neutron companion, or (2) a NEUTRON primary WITH a scoopable KGBFOAM
+   companion. Look up the BODIES of the elected neutron waypoints to find a
+   scoopable companion: arrive at the neutron, supercharge, fly to the KGBFOAM
+   companion to scoop, jump out -- refuel WITHOUT leaving the highway.
+   `fsd.enforce_fuel_safety` today diverts to the nearest plain KGBFOAM main-star
+   (2 jumps, breaks the chain). Uses the same `bodies`-table data layer as
+   [[companion-neutrons]]. See [[route-plotter-tester-feedback]] (fuel-mode
+   comparison).
+B. **COMPANION NEUTRONS** -- engine core DONE + committed (`f37c3dc`, NOT
+   deployed): `NeutronIndex.arrival_ls` + `graph_route(companion_max_ls=)` filter
+   (default 0 = byte-for-byte unchanged; 4 tests). Partial index
+   `idx_bodies_companion_neutron` BUILT (5.3 MB; 174.9k companions, 15.7k <=100
+   Ls). REMAINING: `systems.py` combined fetch/build (main + companions in ONE
+   index), endpoint `companion_max_ls` param + cache key (only when >0), UI
+   (max-Ls field + "neutron at X Ls" annotation + copy `arrival_ls` onto the leg
+   in realization). Full plan in [[companion-neutrons]].
+C. **FUEL-AWARE PLANNER (range grows as fuel burns)** -- the big one; matches the
+   spansh Galaxy Plotter jump count (tester: EDGIS refuels jump 28 / 46 jumps vs
+   spansh 31 / 43). `graph_route` plans at a FIXED full-tank range; make it
+   fuel-state aware (search over position+fuel) OR a pragmatic effective-range
+   interim. Spansh's two refuel modes are captured in
+   [[route-plotter-tester-feedback]].
+D. **BACKLOG:** WebGL neutron-cloud spike -> worker + streaming + gzip
+   ([[galaxymap-perf]]); `id64` on route legs for the spansh-format export;
+   white-dwarf boost (task #8, [[route-plotter-tester-feedback]]); EDMC plugin
+   loadout-relay + auto-tick progress + fuel sound alert ([[edmc-plugin]]);
+   braben folder cleanup ([[braben-server]]).
+
+**Shipped this long session** (git + the dated blocks below have detail; memories
+updated): FSD reserve-mass range fix (matches EDSY); spansh JSON export shape +
+CSV export; source row #0; share button + the deep-link prefill fix (deferred
+module vs deferred script order); cumulative done-checkboxes; per-leg fuel-risk
+markers; jump-count fix (the hop that LANDS on a neutron counts as neutron, not a
+bridge); full EDHM ship-name map; friendly star names + adaptive fuel-scoop icon;
+removed the public Spansh-refresh button + endpoint; body-detail CARD replacing
+the table; `fuel_safe` now in the route trace (`route-fuel` lines); swap From/To
+button (+ auto re-plot); auto-supercharge on fit import (Caspian + MKII FSD = 6x);
+idle-in-transaction LEAK FIXED in `feeders/spansh_dump_bodies_ingestor.py` (was
+blocking CONCURRENTLY/VACUUM, [[braben-server]]); companion-neutron partial index
+built CONCURRENTLY. The em dash is now BANNED by a PreToolUse hook ([[no-em-dash]]).
+
+### SESSION HANDOFF 2026-11-07 (earlier this session)
 
 Three fixes from tester feedback; committed + DEPLOYED (staging+prod). See memory
 `[[fsd-reserve-mass]]`.
