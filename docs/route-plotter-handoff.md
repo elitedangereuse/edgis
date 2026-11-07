@@ -32,14 +32,13 @@ purpose; keep doing that.
 
 **Remaining route-plotter OPEN WORK, priority order:**
 
-B. **COMPANION NEUTRONS** -- engine core DONE + committed (`f37c3dc`, NOT
-   deployed): `NeutronIndex.arrival_ls` + `graph_route(companion_max_ls=)` filter
-   (default 0 = byte-for-byte unchanged; 4 tests). Partial index
-   `idx_bodies_companion_neutron` BUILT (5.3 MB; 174.9k companions, 15.7k <=100
-   Ls). REMAINING: `systems.py` combined fetch/build (main + companions in ONE
-   index), endpoint `companion_max_ls` param + cache key (only when >0), UI
-   (max-Ls field + "neutron at X Ls" annotation + copy `arrival_ls` onto the leg
-   in realization). Full plan in [[companion-neutrons]].
+B. **COMPANION NEUTRONS** -- DONE 2026-11-08 (commit `470c1d0`), STAGING-VERIFIED,
+   not yet prod. Combined single index (main + companions <=2000 Ls, +36.3k
+   points), `companion_max_ls` threaded through GET/POST /route (cache key only
+   when >0), beam fallback filtered too, `arrival_ls` on companion legs, UI field
+   + "@X Ls" annotation. Sol->Colonia @50 143->141 (cml100) via 3 Capricorni;
+   default unchanged. 8 new tests. LEFT: deploy prod. Full detail in
+   [[companion-neutrons]].
 C. **FUEL-AWARE PLANNER (range grows as fuel burns)** -- the big one; matches the
    spansh Galaxy Plotter jump count (tester: EDGIS refuels jump 28 / 46 jumps vs
    spansh 31 / 43). `graph_route` plans at a FIXED full-tank range; make it
