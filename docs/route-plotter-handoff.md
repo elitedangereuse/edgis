@@ -41,6 +41,18 @@ Three fixes from tester feedback; committed + DEPLOYED (staging+prod). See memor
    CSV), format persisted in localStorage. New `toCsvRoute` emits a full per-jump
    CSV (source row first, RFC-quoted). "Copy route" unchanged (clipboard, not a
    download).
+   **JSON now mirrors spansh field-for-field** (`toSpanshRoute`): the full job
+   wrapper (created_at/job/parameters/state/status/updated_at + result.job/via),
+   string-typed range/efficiency/supercharge_multiplier, full-precision
+   distances, and -- the real bug the tester hit -- `distance_jumped` is the
+   straight-line between consecutive WAYPOINTS (not summed flown LY) and
+   `distance` = straight_line_ly at full precision. Verified vs a real spansh
+   Sol->Maia result. **KNOWN GAP (needs backend):** `id64` is null on every
+   waypoint -- our realized legs (`routing._leg` / neutron index / bridge DB
+   fetches) don't carry id64, so the client can't fill it. spansh has real
+   id64s. Populating id64 through realization (and source/dest id64 on the
+   `/route` response) is the follow-up to make the export fully importable into
+   tools that key on id64.
 
 ### SESSION HANDOFF 2026-11-06
 
