@@ -8,34 +8,30 @@ notes) and `docs/route-endpoint-plan.md` (endpoint/auth). Memory files:
 
 ## 0. CURRENT STATE & ROADMAP (updated 2026-11-07)
 
-### NEXT SESSION: START HERE (handoff 2026-11-07, end of a long session)
+### NEXT SESSION: START HERE (updated 2026-11-07, later session)
 
-**User will START with the deferred BODY-CARD items** (lookup tool, in
-`index.html` `renderBodyDetailCard`):
-1. Render MATERIALS with grade icons like the sysmap does (reuse
-   `static/js/sysmap_materials.js` + `sysmap.js` material rendering) instead of
-   the raw JSON block the card shows now.
-2. Render `parents` as a clickable TREE (each body clickable ->
-   `fetchBodyDetails`).
-   GOTCHA: `index.html`'s `tailwind.css` is PURGED (no `grid-cols-2/3`, limited
-   arbitrary values), so the card uses INLINE styles on purpose; keep doing that.
-   The card already does: friendly star type (`getHumanReadableStarType`, trailing
-   " Star" stripped), humanized labels, number separators, readable colors, a
-   Back button (`backToBodiesList`).
+**DONE this session (committed, NOT deployed):**
+- **BODY-CARD items** (commit `b9f2548`): materials now render with grade icons
+  (reuse `static/js/sysmap_materials.js`, loaded via a classic `<script src>`
+  before the deferred module); `parents` render as an indented clickable ancestry
+  chain (non-barycentre entries -> `fetchBodyDetails`). Both intercept the card's
+  object-blocks loop instead of the raw-JSON `<pre>`. Inline styles throughout.
+- **ITEM A -- SCOOP-STOP PREFERS NEUTRON+SCOOPABLE** (commit `c300ccc`): the
+  bounded fuel fix. `fsd.is_refuel_landing` treats a neutron waypoint flagged
+  `inflight_scoop` as a brim-the-tank landing; `systems._annotate_inflight_scoops`
+  runs one bodies-table query per route (`lower(name)=ANY` -> index, 2.5ms vs a
+  34s seq-scan) to flag neutron systems with a scoopable KGBFOAM companion within
+  `INFLIGHT_SCOOP_MAX_LS` (100 Ls) and record `scoop_ls`. `enforce_fuel_safety`
+  skips the +2-jump divert for those; `RouteJump` exposes `inflight_scoop`/`scoop_ls`.
+  Validated vs Stuelou AL-F d11-44 (companion @19.6 Ls). 5 new tests, 229 pass.
+  LEFT: deploy; UI "scoop at X Ls" annotation; wire `max_ls` to a UI control.
 
-**Then the route-plotter OPEN WORK, priority order:**
+GOTCHA for the body card: `index.html`'s `tailwind.css` is PURGED (no
+`grid-cols-2/3`, limited arbitrary values), so the card uses INLINE styles on
+purpose; keep doing that.
 
-A. **SCOOP-STOP PREFERS NEUTRON+SCOOPABLE** (bounded fuel fix; likely recovers
-   most of the tester's 46->43 gap; does NOT need the full planner). User's
-   design: two cases -- (1) scoop at a system whose PRIMARY is scoopable KGBFOAM
-   WITH a neutron companion, or (2) a NEUTRON primary WITH a scoopable KGBFOAM
-   companion. Look up the BODIES of the elected neutron waypoints to find a
-   scoopable companion: arrive at the neutron, supercharge, fly to the KGBFOAM
-   companion to scoop, jump out -- refuel WITHOUT leaving the highway.
-   `fsd.enforce_fuel_safety` today diverts to the nearest plain KGBFOAM main-star
-   (2 jumps, breaks the chain). Uses the same `bodies`-table data layer as
-   [[companion-neutrons]]. See [[route-plotter-tester-feedback]] (fuel-mode
-   comparison).
+**Remaining route-plotter OPEN WORK, priority order:**
+
 B. **COMPANION NEUTRONS** -- engine core DONE + committed (`f37c3dc`, NOT
    deployed): `NeutronIndex.arrival_ls` + `graph_route(companion_max_ls=)` filter
    (default 0 = byte-for-byte unchanged; 4 tests). Partial index
