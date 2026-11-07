@@ -29,7 +29,14 @@ Three fixes from tester feedback; committed + DEPLOYED (staging+prod). See memor
 2. **Supercharge dropdown colors.** The native `<select>` popup rendered the
    unselected option as near-invisible light text on the UA's white. `route-panel.css`
    now forces dark bg + light text on every `#panel-route select option`.
-3. **Export: one button + format picker (JSON/CSV).** Replaced the single
+3. **Per-leg fuel-risk markers in the results table.** A red warning triangle +
+   tinted row on any leg that risks stranding (`fuel.stranded_at`) or is
+   over-range at that fuel level (`fuel.over_range_at`); indices come straight
+   off the `/route` fuel report and map to the exact row (full mode) or the
+   containing waypoint (compact mode). Complements the summary fuel verdict bar.
+   BACKLOG (user asked): mirror this in the EDMC plugin as a sound alert /
+   indicator when the active route is unsafe (see `[[edmc-plugin]]`).
+4. **Export: one button + format picker (JSON/CSV).** Replaced the single
    "Export JSON" button with an Export button + a format `<select>` (spansh JSON /
    CSV), format persisted in localStorage. New `toCsvRoute` emits a full per-jump
    CSV (source row first, RFC-quoted). "Copy route" unchanged (clipboard, not a
