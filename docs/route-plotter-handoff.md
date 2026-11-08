@@ -32,12 +32,12 @@ purpose; keep doing that.
 
 **Remaining route-plotter OPEN WORK, priority order:**
 
-B. **COMPANION NEUTRONS** -- DONE 2026-11-08 (commit `470c1d0`), STAGING-VERIFIED,
-   not yet prod. Combined single index (main + companions <=2000 Ls, +36.3k
-   points), `companion_max_ls` threaded through GET/POST /route (cache key only
-   when >0), beam fallback filtered too, `arrival_ls` on companion legs, UI field
-   + "@X Ls" annotation. Sol->Colonia @50 143->141 (cml100) via 3 Capricorni;
-   default unchanged. 8 new tests. LEFT: deploy prod. Full detail in
+B. **COMPANION NEUTRONS** -- DONE + DEPLOYED PROD 2026-11-08 (commit `470c1d0`).
+   Combined single index (main + companions <=2000 Ls, +36.3k points),
+   `companion_max_ls` threaded through GET/POST /route (cache key only when >0),
+   beam fallback filtered too, `arrival_ls` on companion legs, UI field + "@X Ls"
+   annotation. Sol->Colonia @50 143->141 (cml100) via 3 Capricorni; default
+   unchanged. 8 new tests. Verified live on prod. Full detail in
    [[companion-neutrons]].
 C. **FUEL-AWARE PLANNER (range grows as fuel burns)** -- the big one; matches the
    spansh Galaxy Plotter jump count (tester: EDGIS refuels jump 28 / 46 jumps vs
