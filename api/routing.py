@@ -2008,7 +2008,27 @@ def graph_route(
     # Experimental full-galaxy engine (cookie contraction=true): try the sparse
     # fullgraph A* first; ANY miss falls through to the production pipeline, so
     # the flag can only improve a route, never lose one.
-    if fullgraph:
+    #
+    # Gated to the engine's MEASURED win class (2026-11-24 sweep):
+    #   - small tanks on fuel-aware plots (cutter/type10: -14..-31 vs corridor;
+    #     mid/big tanks LOSE +12..+20 -- the corridor is already near-optimal
+    #     there and the sparsifier/cap overheads show),
+    #   - away from the galactic core (the builder's candidate cap truncates
+    #     the long bands in the ultra-dense core, Col->SgrA realized 310 vs 66),
+    #   - below rim scale (a 65 kly cutter search exhausts the budget; skip the
+    #     wasted 30 s and go straight to the production pipeline).
+    _core = np.array([25.2, -20.9, 25899.0])  # Sgr A*
+    _seg = dv - sv
+    _tt = 0.0 if not _seg.any() else float(
+        np.clip(np.dot(_core - sv, _seg) / np.dot(_seg, _seg), 0.0, 1.0)
+    )
+    _core_dist = float(np.linalg.norm(_core - (sv + _tt * _seg)))
+    if (
+        fullgraph
+        and 1 <= int(tank_jumps) <= 3
+        and straight <= 35000.0
+        and _core_dist > 2500.0
+    ):
         res = _fullgraph_solve(
             index,
             src,
