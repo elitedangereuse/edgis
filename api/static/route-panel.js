@@ -1120,19 +1120,54 @@ async function resolveField(id, { final = false, note = "", noteTip = "" } = {})
 // ship's journal Loadout (cf. elitedangereuselight outils/edgis-capi.php).
 const SITE_CAPI = "https://elitedangereuse.fr/outils/edgis-capi.php";
 let capiPrefilled = false;
+// The last start system read from Frontier. Kept so the CMDR can RESTORE it
+// after typing over the prefill (user feedback: there was no way back without
+// wiping the rest of the form). null until a CAPI read succeeds.
+let capiStart = null;
 let startPrefill = Promise.resolve();  // the CAPI start lookup, awaited by the "Plot route" tile
+function updateFromRestore() {
+  const btn = $("fromRestore");
+  if (!btn) return;
+  const show = !!capiStart && $("from").value.trim() !== capiStart;
+  btn.hidden = !show;
+  if (show) btn.textContent = `↩ Frontier: ${capiStart}`;
+}
 async function prefillFromCapi() {
   if (capiPrefilled) return;
   capiPrefilled = true;
   try {
     const d = await fetch(SITE_CAPI, { credentials: "include" }).then(r => r.json());
+    if (d && d.system) capiStart = d.system;
     // Never overwrite what the CMDR typed (or a shared link's start).
     if (d && d.system && !$("from").value.trim()) {
       $("from").value = d.system;
       resolveField("from", { final: true, note: "from Frontier", noteTip: "Your current system, auto-filled from Frontier." });
     }
+    updateFromRestore();
   } catch (e) {}
 }
+// Restore the Frontier start the CMDR typed over, touching nothing else.
+// Refetches first (?refresh=1 skips the server cache, rate-limited there) so a
+// CMDR who jumped since the page loaded gets their CURRENT system, falling
+// back to the remembered one if Frontier does not answer.
+async function restoreFromCapi() {
+  const btn = $("fromRestore");
+  if (btn) btn.disabled = true;
+  try {
+    const d = await fetch(`${SITE_CAPI}?refresh=1`, { credentials: "include" })
+      .then(r => r.json()).catch(() => ({}));
+    if (d && d.system) capiStart = d.system;
+    if (capiStart) {
+      $("from").value = capiStart;
+      resolveField("from", { final: true, note: "from Frontier", noteTip: "Your current system, restored from Frontier." });
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+    updateFromRestore();
+  }
+}
+$("fromRestore") && $("fromRestore").addEventListener("click", restoreFromCapi);
+$("from").addEventListener("input", updateFromRestore);
 const CAPI_ERRORS = {
   not_logged_in: "Log in on elitedangereuse.fr (menu) to import your ship.",
   capi_unauthorized: "Your Frontier access has expired: log in again on elitedangereuse.fr.",
@@ -1146,10 +1181,12 @@ async function importCurrentShip() {
   try {
     const d = await fetch(`${SITE_CAPI}?ship=1&refresh=1`, { credentials: "include" })
       .then(r => r.json()).catch(() => ({}));
+    if (d.system) capiStart = d.system;
     if (d.system && !$("from").value.trim()) {
       $("from").value = d.system;
       resolveField("from", { final: true, note: "from Frontier", noteTip: "Your current system, auto-filled from Frontier." });
     }
+    updateFromRestore();
     const loadout = d.ship && d.ship.loadout;
     if (!loadout) {
       $("shipInfo").innerHTML = `<span class="bad">${escapeHtml(CAPI_ERRORS[d.error] || CAPI_ERRORS.profile_unavailable)}</span>`;

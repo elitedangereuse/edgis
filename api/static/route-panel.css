@@ -346,6 +346,19 @@
         max-width:60%; overflow:hidden; text-overflow:ellipsis; }
 #panel-route input.has-note { padding-right:7.5rem; }
 
+/* Restore the Frontier-imported start after it was typed over: a small ghost
+   button under the From field, visible only while the field differs from the
+   last CAPI read (user feedback: there was no way back without redoing the
+   whole form). Clicking refetches the CURRENT system and changes ONLY this
+   field. */
+#panel-route .from-restore { align-self:flex-start; margin-top:4px; padding:3px 9px;
+        border:1px solid rgba(18,148,214,.45); border-radius:6px; background:rgba(18,148,214,.08);
+        color:#9fd1ef; font-size:11px; line-height:1.4; cursor:pointer; white-space:nowrap;
+        max-width:100%; overflow:hidden; text-overflow:ellipsis;
+        transition:background .15s ease, border-color .15s ease; }
+#panel-route .from-restore:hover { background:rgba(18,148,214,.18); border-color:rgba(18,148,214,.7); }
+#panel-route .from-restore:disabled { opacity:.55; cursor:wait; }
+
 /* Route stats + spansh comparison rows share one grid so their columns line
    up; spansh rows are the same cells, smaller. The best value per column is blue. */
 #panel-route .statgrid { display:grid; grid-template-columns:repeat(6, auto); justify-content:space-between;
