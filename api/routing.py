@@ -1765,10 +1765,16 @@ _FGX_CORE_EXCL_LY = float(_os.environ.get("EDGIS_FGX_CORE_EXCL_LY") or "2500")
 
 # Density grid for the kernel's jumps-to-go heuristic (the trick Spansh's exact
 # plotter uses): per-cell neutron counts, built once per process straight from
-# the index (~200 ms, a few MB -- no artifact, no staleness). The kernel runs a
-# per-query Dijkstra over it from the destination so the search is ordered by
-# estimated REMAINING JUMPS instead of the density-blind straight line.
-_FGX_GRID_CELL_LY = float(_os.environ.get("EDGIS_FGX_GRID_CELL_LY") or "300")
+# the index. The kernel runs a per-query Dijkstra over it from the destination
+# so the search is ordered by estimated REMAINING JUMPS instead of the
+# density-blind straight line. OFF by default (EDGIS_FGX_DENSITY=1): the first
+# cut fixed the dense-core budget misses (Sol->SgrA now completes) but regressed
+# the win class -- the per-query Dijkstra over a 300 ly grid (~27M cells) is slow
+# AND the slacked heuristic picked a different, unrealizable backbone on
+# Colonia->Sol. Needs a coarser/faster grid + an admissible (never-overestimate)
+# formulation before it can default on.
+_FGX_DENSITY = _os.environ.get("EDGIS_FGX_DENSITY") == "1"
+_FGX_GRID_CELL_LY = float(_os.environ.get("EDGIS_FGX_GRID_CELL_LY") or "600")
 _density_grid_cache: object = None
 
 
@@ -1892,13 +1898,16 @@ def _fullgraph_solve(
         t = min(t, _FGX_TANK_CAP)
     else:
         t = 0
-    counts, gdims, gorigin, gcell = _density_grid(index)
+    grid_kw = {}
+    if _FGX_DENSITY:
+        counts, gdims, gorigin, gcell = _density_grid(index)
+        grid_kw = dict(grid=counts, gdims=gdims, gorigin=gorigin, gcell=gcell)
     try:
         seq, _cost, _pops = _native_route.csr_search_mmap(
             *graph_paths, srcs, dsts,
             float(J), float(boost_mult), float(budget),
             allowed=allowed, scoop=scoop_arr, tank_jumps=t,
-            grid=counts, gdims=gdims, gorigin=gorigin, gcell=gcell,
+            **grid_kw,
         )
         if _os.environ.get("EDGIS_FGX_DBG") == "1":
             import logging
