@@ -1757,6 +1757,12 @@ def _repair_gaps(
 # tank is CONSERVATIVE (more refuel-eager than real), never unsafe.
 _FGX_TANK_CAP = 4
 
+# Blacklist-retry rounds for the fullgraph solve: on an unrealizable backbone
+# edge, ban the arrival node and re-search (mirrors the corridor engine's
+# blacklist loop). Keeps a shifted backbone from falling through to the corridor
+# over a single bad gap.
+_FGX_RETRY_ROUNDS = int(_os.environ.get("EDGIS_FGX_RETRY_ROUNDS") or "4")
+
 # Exclude routes passing within this of the galactic core, where the graph
 # builder's candidate cap used to starve the long bands (backbone crawled,
 # Col->SgrA 310 vs 66). Env-overridable so a shell-probe graph (builder v4+)
@@ -1871,9 +1877,6 @@ def _fullgraph_solve(
     ]
     if not srcs or not dsts:
         return _miss("no boarding candidates after filtering")
-    budget = min(deadline - time.perf_counter(), 30.0)
-    if budget <= 1.0:
-        return _miss("no time budget left")
     # Companion mask for the search itself (vectorized), AND'd with the permit
     # mask once its background build completes. The permit post-check below
     # stays as the safety net (and covers the pre-ready window).
@@ -1902,50 +1905,78 @@ def _fullgraph_solve(
     if _FGX_DENSITY:
         counts, gdims, gorigin, gcell = _density_grid(index)
         grid_kw = dict(grid=counts, gdims=gdims, gorigin=gorigin, gcell=gcell)
-    try:
-        seq, _cost, _pops = _native_route.csr_search_mmap(
-            *graph_paths, srcs, dsts,
-            float(J), float(boost_mult), float(budget),
-            allowed=allowed, scoop=scoop_arr, tank_jumps=t,
-            **grid_kw,
-        )
-        if _os.environ.get("EDGIS_FGX_DBG") == "1":
-            import logging
+    # Make the `allowed` mask mutable so the retry can ban the arrival node of
+    # an unrealizable backbone edge. Start from all-usable if nothing was masked.
+    if allowed is None:
+        allowed = np.ones(len(index.coords), dtype=np.uint8)
+    else:
+        allowed = np.ascontiguousarray(allowed.copy())
 
-            logging.getLogger(__name__).warning(
-                "FGX solve: %s nodes, cost %.0f, %d pops",
-                len(seq) if seq else 0, _cost, _pops,
+    # Blacklist-retry: the corridor engine re-searches around an unbridgeable
+    # edge instead of giving up (one realize attempt was why the density
+    # heuristic's shifted backbones fell through). On a realize failure we ban
+    # the arrival node of the bad edge from `allowed` and re-search, bounded by
+    # rounds and the deadline. Banning the NODE (not just the edge) is coarser
+    # but needs no kernel change and reliably routes the search around the gap.
+    import logging
+
+    dbg = _os.environ.get("EDGIS_FGX_DBG") == "1"
+    for attempt in range(_FGX_RETRY_ROUNDS):
+        budget = min(deadline - time.perf_counter(), 30.0)
+        if budget <= 1.0:
+            return _miss("no time budget left")
+        try:
+            seq, _cost, _pops = _native_route.csr_search_mmap(
+                *graph_paths, srcs, dsts,
+                float(J), float(boost_mult), float(budget),
+                allowed=allowed, scoop=scoop_arr, tank_jumps=t,
+                **grid_kw,
             )
-    except Exception:
-        import logging
-
-        logging.getLogger(__name__).warning(
-            "fullgraph csr_search failed; falling through", exc_info=True
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "fullgraph csr_search failed; falling through", exc_info=True
+            )
+            return None
+        if dbg:
+            logging.getLogger(__name__).warning(
+                "FGX solve (attempt %d): %s nodes, cost %.0f, %d pops",
+                attempt, len(seq) if seq else 0, _cost, _pops,
+            )
+        if not seq:
+            return _miss("csr_search found no route in budget")
+        arr = np.asarray(seq, dtype=np.int64)
+        if len(filter_fn(arr)) != len(arr):
+            return _miss("backbone hits a permit-locked node")
+        legs, fail = _realize_graph(
+            index,
+            src,
+            dst,
+            J,
+            [int(x) for x in seq],
+            fetch_stars_within,
+            fetch_stars_near_segment,
+            fetch_stars_toward,
+            is_locked=is_locked,
+            boost_mult=boost_mult,
+            inject_mult=inject_mult,
         )
-        return None
-    if not seq:
-        return _miss("csr_search found no route in budget")
-    arr = np.asarray(seq, dtype=np.int64)
-    if len(filter_fn(arr)) != len(arr):
-        return _miss("backbone hits a permit-locked node")
-    legs, fail = _realize_graph(
-        index,
-        src,
-        dst,
-        J,
-        [int(x) for x in seq],
-        fetch_stars_within,
-        fetch_stars_near_segment,
-        fetch_stars_toward,
-        is_locked=is_locked,
-        boost_mult=boost_mult,
-        inject_mult=inject_mult,
-    )
-    if legs is None:
-        return _miss(f"unrealizable edge {fail[0]} (seg {fail[2]:.0f} ly)")
-    res = _finalize(legs, src, dst, J, boost, straight, 0, start_time)
-    res["engine"] = "fullgraph-exp"
-    return res
+        if legs is not None:
+            res = _finalize(legs, src, dst, J, boost, straight, 0, start_time)
+            res["engine"] = "fullgraph-exp"
+            return res
+        # Ban the arrival node of the unbridgeable edge (prev_gid, cur_gid are
+        # node indices from _realize_graph; -2 == the synthetic dst). Prefer
+        # banning the arrival; if it is the dst sentinel, ban the departure.
+        (prev_gid, cur_gid) = fail[0]
+        ban = cur_gid if cur_gid is not None and cur_gid >= 0 else prev_gid
+        if ban is None or ban < 0 or allowed[ban] == 0:
+            return _miss(f"unrealizable edge {fail[0]} (seg {fail[2]:.0f} ly)")
+        allowed[ban] = 0
+        if dbg:
+            logging.getLogger(__name__).warning(
+                "FGX retry: banned node %d (seg %.0f ly), re-searching", ban, fail[2]
+            )
+    return _miss(f"unrealizable after {_FGX_RETRY_ROUNDS} retries")
 
 
 def graph_route(
