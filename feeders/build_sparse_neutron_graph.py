@@ -61,11 +61,17 @@ def build(index_path, out_path, k_far=6, k_near=2, k_scoop=2, kq=2048,
     tree = cKDTree(xyz)
     idx_parts, dist_parts = [], []
     counts = np.zeros(n, dtype=np.int64)
+    # Nodes whose kq candidate slots ALL came back finite were TRUNCATED: the
+    # tree holds more neighbours within the outer radius than we fetched, so
+    # the long bands may be empty (ultra-dense core, degree up to ~50k; the
+    # Col->SgrA backbone crawled 310 realized jumps on 30-100 ly hops).
+    truncated = np.zeros(n, dtype=bool)
     t0 = time.time()
     for s in range(0, n, chunk):
         e = min(s + chunk, n)
         dd, ii = tree.query(xyz[s:e], k=kq, distance_upper_bound=BANDS[-1][1],
                             workers=workers)
+        truncated[s:e] = np.isfinite(dd).all(axis=1)
         for r in range(e - s):
             drow, irow = dd[r], ii[r]
             m = np.isfinite(drow) & (irow != (s + r)) & (irow < n)
@@ -108,9 +114,65 @@ def build(index_path, out_path, k_far=6, k_near=2, k_scoop=2, kq=2048,
     indptr = np.zeros(n + 1, dtype=np.int64)
     np.cumsum(counts, out=indptr[1:])
 
+    # Dense-core fallback: directional SHELL PROBES restore long-band edges for
+    # truncated nodes. For each missing-band radius, probe 14 fixed directions
+    # at that distance and keep the nearest real neighbours around each probe
+    # point (vectorized tree.query over all truncated nodes at once, bounded
+    # cost). Without this the core's long bands are empty and min-jumps
+    # backbones crawl there.
+    extra_rows, extra_cols, extra_dists = [], [], []
+    tn = int(truncated.sum())
+    if tn:
+        print(f"truncated nodes (dense regions): {tn:,} "
+              f"({100 * tn / n:.1f}%) -> shell probes", flush=True)
+        axes = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1),
+                (0, 0, -1)]
+        diag = [(sx, sy, sz) for sx in (-1, 1) for sy in (-1, 1)
+                for sz in (-1, 1)]
+        dirs = np.array(axes + diag, dtype=np.float64)
+        dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+        tidx = np.flatnonzero(truncated)
+        for lo, hi in BANDS[2:]:  # 120-216, 216-350, 350-500: the starved bands
+            for frac in (0.55, 0.92):
+                radius = lo + frac * (hi - lo)
+                for ts in range(0, tn, 200000):
+                    te = min(ts + 200000, tn)
+                    nodes = tidx[ts:te]
+                    probes = (xyz[nodes][:, None, :]
+                              + dirs[None, :, :] * radius).reshape(-1, 3)
+                    pd, pi = tree.query(probes, k=2, workers=workers)
+                    pi = pi.reshape(te - ts, -1)
+                    src_rep = np.repeat(nodes, pi.shape[1])
+                    cand = pi.reshape(-1)
+                    ok = cand < n
+                    src_rep, cand = src_rep[ok], cand[ok]
+                    true_d = np.linalg.norm(xyz[cand] - xyz[src_rep], axis=1)
+                    keep = (true_d >= lo) & (true_d < hi) & (cand != src_rep)
+                    extra_rows.append(src_rep[keep])
+                    extra_cols.append(cand[keep])
+                    extra_dists.append(true_d[keep])
+    if extra_rows:
+        er = np.concatenate(extra_rows)
+        ec = np.concatenate(extra_cols)
+        ed = np.concatenate(extra_dists)
+        # Merge with the banded edges as one COO. coo->csr SUMS duplicates, so
+        # dedup (row, col) first; a duplicate pair always has the same distance.
+        row0 = np.repeat(np.arange(n, dtype=np.int64), counts)
+        allr = np.concatenate([row0, er.astype(np.int64)])
+        allc = np.concatenate([idx.astype(np.int64), ec.astype(np.int64)])
+        alld = np.concatenate([dist.astype(np.float32) / 10.0 * 10.0,
+                               np.round(ed * 10.0).astype(np.float32)])
+        key = allr * n + allc
+        _, uq = np.unique(key, return_index=True)
+        print(f"shell probes added {len(er):,} candidate edges "
+              f"-> {len(uq) - len(np.unique(row0 * n + idx)):,} new unique",
+              flush=True)
+        g = csr_matrix((alld[uq], (allr[uq], allc[uq])), shape=(n, n))
+    else:
+        g = csr_matrix((dist.astype(np.float32), idx, indptr), shape=(n, n))
+
     # Symmetrize: distances are symmetric, so maximum() unions the structure while
     # keeping the true distance where only one direction kept the edge.
-    g = csr_matrix((dist.astype(np.float32), idx, indptr), shape=(n, n))
     g = g.maximum(g.T).tocsr()
     print(f"edges {len(idx):,} raw -> {g.nnz:,} symmetric  "
           f"mean deg {g.nnz / n:.1f}", flush=True)
