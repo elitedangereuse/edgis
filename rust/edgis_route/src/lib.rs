@@ -785,6 +785,7 @@ fn csr_search<'py>(
                 allowed_o.as_deref(),
                 sc,
                 t,
+                None,
             ),
             _ => csr_search_core(
                 &view,
@@ -794,9 +795,121 @@ fn csr_search<'py>(
                 boost_mult,
                 time_budget_s,
                 allowed_o.as_deref(),
+                None,
             ),
         }
     }))
+}
+
+/// Density-grid jumps-to-go heuristic (the trick Spansh's exact plotter uses:
+/// a coarse density grid + a quick per-query Dijkstra ordering the search by
+/// estimated REMAINING JUMPS, not straight-line distance). The geometric
+/// dist/boost heuristic is density-blind: it under-estimates through sparse
+/// regions (frontier explosion toward sparse goals) and gives no ordering
+/// signal inside the dense core (everything looks equidistant -> the Sol->SgrA
+/// budget exhaustion). Here: entering a cell that CONTAINS neutrons costs its
+/// center-distance at the boosted reach; entering an EMPTY cell costs it at the
+/// unboosted range (regular chaining) -- that asymmetry is the density signal.
+struct HGrid {
+    gd: Vec<f32>,
+    dims: [usize; 3],
+    origin: [f64; 3],
+    cell: f64,
+}
+
+impl HGrid {
+    #[inline]
+    fn at(&self, p: &[f64; 3]) -> Option<f32> {
+        let ix = ((p[0] - self.origin[0]) / self.cell) as isize;
+        let iy = ((p[1] - self.origin[1]) / self.cell) as isize;
+        let iz = ((p[2] - self.origin[2]) / self.cell) as isize;
+        if ix < 0 || iy < 0 || iz < 0 {
+            return None;
+        }
+        let (ix, iy, iz) = (ix as usize, iy as usize, iz as usize);
+        if ix >= self.dims[0] || iy >= self.dims[1] || iz >= self.dims[2] {
+            return None;
+        }
+        let v = self.gd[(ix * self.dims[1] + iy) * self.dims[2] + iz];
+        if v.is_finite() { Some(v) } else { None }
+    }
+}
+
+fn grid_jumps_to_go(
+    counts: &[u16],
+    dims: [usize; 3],
+    origin: [f64; 3],
+    cell: f64,
+    seeds: &[[f64; 3]],
+    jump_range: f64,
+    boost: f64,
+) -> HGrid {
+    let total = dims[0] * dims[1] * dims[2];
+    let mut gd = vec![f32::INFINITY; total];
+    // 26-neighbourhood with per-offset center distances.
+    let mut offs: Vec<(isize, isize, isize, f64)> = Vec::with_capacity(26);
+    for dx in -1isize..=1 {
+        for dy in -1isize..=1 {
+            for dz in -1isize..=1 {
+                if dx == 0 && dy == 0 && dz == 0 {
+                    continue;
+                }
+                let d = cell * ((dx * dx + dy * dy + dz * dz) as f64).sqrt();
+                offs.push((dx, dy, dz, d));
+            }
+        }
+    }
+    let flat = |x: usize, y: usize, z: usize| (x * dims[1] + y) * dims[2] + z;
+    let mut heap: BinaryHeap<Reverse<(OrderedFloat<f32>, u32)>> = BinaryHeap::new();
+    for s in seeds {
+        let ix = ((s[0] - origin[0]) / cell) as isize;
+        let iy = ((s[1] - origin[1]) / cell) as isize;
+        let iz = ((s[2] - origin[2]) / cell) as isize;
+        if ix < 0 || iy < 0 || iz < 0 {
+            continue;
+        }
+        let (ix, iy, iz) = (ix as usize, iy as usize, iz as usize);
+        if ix >= dims[0] || iy >= dims[1] || iz >= dims[2] {
+            continue;
+        }
+        let f = flat(ix, iy, iz);
+        if gd[f] > 0.0 {
+            gd[f] = 0.0;
+            heap.push(Reverse((OrderedFloat(0.0f32), f as u32)));
+        }
+    }
+    while let Some(Reverse((OrderedFloat(d), fu))) = heap.pop() {
+        let fu = fu as usize;
+        if d > gd[fu] {
+            continue;
+        }
+        let z = fu % dims[2];
+        let y = (fu / dims[2]) % dims[1];
+        let x = fu / (dims[1] * dims[2]);
+        for &(dx, dy, dz, dist) in &offs {
+            let nx = x as isize + dx;
+            let ny = y as isize + dy;
+            let nz = z as isize + dz;
+            if nx < 0 || ny < 0 || nz < 0 {
+                continue;
+            }
+            let (nx, ny, nz) = (nx as usize, ny as usize, nz as usize);
+            if nx >= dims[0] || ny >= dims[1] || nz >= dims[2] {
+                continue;
+            }
+            let fv = flat(nx, ny, nz);
+            // Entering a neutron-bearing cell moves at boosted speed; an empty
+            // cell only at the unboosted range (regular chaining). This is the
+            // density term.
+            let speed = if counts[fv] > 0 { boost } else { jump_range };
+            let nd = d + (dist / speed) as f32;
+            if nd < gd[fv] {
+                gd[fv] = nd;
+                heap.push(Reverse((OrderedFloat(nd), fv as u32)));
+            }
+        }
+    }
+    HGrid { gd, dims, origin, cell }
 }
 
 /// Mmap-backed variant: the graph lives in .npy sidecars written by
@@ -805,7 +918,7 @@ fn csr_search<'py>(
 /// copies were ~3.7 GB per process and exhausted the shared DB host). Mapped
 /// once per process, keyed by the joined paths.
 #[pyfunction]
-#[pyo3(signature = (indptr_path, idx_path, dist_path, coords_path, srcs, dsts, jump_range, boost_mult, time_budget_s, allowed=None, scoop=None, tank_jumps=0))]
+#[pyo3(signature = (indptr_path, idx_path, dist_path, coords_path, srcs, dsts, jump_range, boost_mult, time_budget_s, allowed=None, scoop=None, tank_jumps=0, grid=None, gdims=None, gorigin=None, gcell=0.0))]
 #[allow(clippy::too_many_arguments)]
 fn csr_search_mmap<'py>(
     py: Python<'py>,
@@ -821,6 +934,10 @@ fn csr_search_mmap<'py>(
     allowed: Option<PyReadonlyArray1<'py, u8>>,
     scoop: Option<PyReadonlyArray1<'py, u8>>,
     tank_jumps: usize,
+    grid: Option<PyReadonlyArray1<'py, u16>>,
+    gdims: Option<Vec<usize>>,
+    gorigin: Option<Vec<f64>>,
+    gcell: f64,
 ) -> PyResult<(Option<Vec<usize>>, f64, u64)> {
     let allowed_o: Option<Vec<u8>> = match &allowed {
         Some(a) => Some(a.as_slice()?.to_vec()),
@@ -828,6 +945,10 @@ fn csr_search_mmap<'py>(
     };
     let scoop_o: Option<Vec<u8>> = match &scoop {
         Some(s) => Some(s.as_slice()?.to_vec()),
+        None => None,
+    };
+    let grid_o: Option<Vec<u16>> = match &grid {
+        Some(g) => Some(g.as_slice()?.to_vec()),
         None => None,
     };
     let key = format!("{indptr_path}|{idx_path}|{dist_path}|{coords_path}");
@@ -855,6 +976,26 @@ fn csr_search_mmap<'py>(
     };
     Ok(py.allow_threads(move || {
         let view = store.view();
+        // Per-query density-grid Dijkstra from the destination cells; ~0.5 s
+        // over ~2M cells, repaid many times over by the frontier collapse.
+        let hg: Option<HGrid> = match (&grid_o, &gdims, &gorigin) {
+            (Some(cnt), Some(dm), Some(og)) if dm.len() == 3 && og.len() == 3 && gcell > 0.0 => {
+                let seeds: Vec<[f64; 3]> = dsts
+                    .iter()
+                    .map(|&(d, _)| view.coords[d])
+                    .collect();
+                Some(grid_jumps_to_go(
+                    cnt,
+                    [dm[0], dm[1], dm[2]],
+                    [og[0], og[1], og[2]],
+                    gcell,
+                    &seeds,
+                    jump_range,
+                    boost_mult * jump_range,
+                ))
+            }
+            _ => None,
+        };
         match (&scoop_o, tank_jumps) {
             (Some(sc), t) if t >= 1 => csr_search_fuel_core(
                 &view,
@@ -866,6 +1007,7 @@ fn csr_search_mmap<'py>(
                 allowed_o.as_deref(),
                 sc,
                 t,
+                hg.as_ref(),
             ),
             _ => csr_search_core(
                 &view,
@@ -875,6 +1017,7 @@ fn csr_search_mmap<'py>(
                 boost_mult,
                 time_budget_s,
                 allowed_o.as_deref(),
+                hg.as_ref(),
             ),
         }
     }))
@@ -897,6 +1040,7 @@ fn csr_search_fuel_core(
     allowed: Option<&[u8]>,
     scoop: &[u8],
     tank_jumps: usize,
+    hg: Option<&HGrid>,
 ) -> (Option<Vec<usize>>, f64, u64) {
     let n = g.indptr.len() - 1;
     let boost = boost_mult * jump_range;
@@ -908,7 +1052,8 @@ fn csr_search_fuel_core(
     let mut par_r: Vec<i8> = vec![-1; n * slots];
     let h = |u: usize| -> f64 {
         let p = g.coords[u];
-        dsts.iter()
+        let geom = dsts
+            .iter()
             .map(|&(d, _)| {
                 let q = g.coords[d];
                 let dx = p[0] - q[0];
@@ -918,7 +1063,13 @@ fn csr_search_fuel_core(
             })
             .min()
             .map(|x| x.0)
-            .unwrap_or(0.0)
+            .unwrap_or(0.0);
+        // Density-grid jumps-to-go, with slack for cell discretization (the
+        // grid value may slightly overestimate; geometric stays the floor).
+        match hg.and_then(|hgr| hgr.at(&p)) {
+            Some(gj) => geom.max(gj as f64 * 0.95 - 1.0),
+            None => geom,
+        }
     };
     let sidx = |node: usize, r: usize| node * slots + r;
     let mut heap: BinaryHeap<Reverse<(OrderedFloat<f64>, u32, u8)>> = BinaryHeap::new();
@@ -1032,18 +1183,20 @@ fn csr_search_core(
     boost_mult: f64,
     time_budget_s: f64,
     allowed: Option<&[u8]>,
+    hg: Option<&HGrid>,
 ) -> (Option<Vec<usize>>, f64, u64) {
     let n = g.indptr.len() - 1;
     let boost = boost_mult * jump_range;
     let start = Instant::now();
     let mut best_g: Vec<f32> = vec![f32::INFINITY; n];
     let mut parent: Vec<i32> = vec![-1; n];
-    // Admissible heuristic: straight-line to the nearest exit candidate over the
-    // boosted reach (no hop progresses more than `boost`; chain edges cost at
-    // least ceil(progress / boost)). Exit cost >= 0 is ignored (stays admissible).
+    // Heuristic: straight-line / boosted reach as the admissible floor, lifted
+    // by the density-grid jumps-to-go when present (slacked for cell
+    // discretization). Exit cost >= 0 is ignored (stays conservative).
     let h = |u: usize| -> f64 {
         let p = g.coords[u];
-        dsts.iter()
+        let geom = dsts
+            .iter()
             .map(|&(d, _)| {
                 let q = g.coords[d];
                 let dx = p[0] - q[0];
@@ -1053,7 +1206,11 @@ fn csr_search_core(
             })
             .min()
             .map(|x| x.0)
-            .unwrap_or(0.0)
+            .unwrap_or(0.0);
+        match hg.and_then(|hgr| hgr.at(&p)) {
+            Some(gj) => geom.max(gj as f64 * 0.95 - 1.0),
+            None => geom,
+        }
     };
     let mut heap: BinaryHeap<Reverse<(OrderedFloat<f64>, u32)>> = BinaryHeap::new();
     for &(s, c) in srcs {

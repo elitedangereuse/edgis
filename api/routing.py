@@ -1763,6 +1763,35 @@ _FGX_TANK_CAP = 4
 # can be validated with the exclusion lifted before changing the default.
 _FGX_CORE_EXCL_LY = float(_os.environ.get("EDGIS_FGX_CORE_EXCL_LY") or "2500")
 
+# Density grid for the kernel's jumps-to-go heuristic (the trick Spansh's exact
+# plotter uses): per-cell neutron counts, built once per process straight from
+# the index (~200 ms, a few MB -- no artifact, no staleness). The kernel runs a
+# per-query Dijkstra over it from the destination so the search is ordered by
+# estimated REMAINING JUMPS instead of the density-blind straight line.
+_FGX_GRID_CELL_LY = float(_os.environ.get("EDGIS_FGX_GRID_CELL_LY") or "300")
+_density_grid_cache: object = None
+
+
+def _density_grid(index):
+    global _density_grid_cache
+    if _density_grid_cache is not None:
+        return _density_grid_cache
+    c = np.asarray(index.coords, dtype=np.float64)
+    cell = _FGX_GRID_CELL_LY
+    origin = c.min(axis=0) - cell
+    dims = (np.ceil((c.max(axis=0) - origin) / cell).astype(np.int64) + 2)
+    ix = ((c - origin) / cell).astype(np.int64)
+    flat = (ix[:, 0] * dims[1] + ix[:, 1]) * dims[2] + ix[:, 2]
+    counts = np.bincount(flat, minlength=int(dims.prod()))
+    counts = np.minimum(counts, 65535).astype(np.uint16)
+    _density_grid_cache = (
+        np.ascontiguousarray(counts),
+        [int(x) for x in dims],
+        [float(x) for x in origin],
+        float(cell),
+    )
+    return _density_grid_cache
+
 
 def _fullgraph_solve(
     index: NeutronIndex,
@@ -1863,12 +1892,21 @@ def _fullgraph_solve(
         t = min(t, _FGX_TANK_CAP)
     else:
         t = 0
+    counts, gdims, gorigin, gcell = _density_grid(index)
     try:
         seq, _cost, _pops = _native_route.csr_search_mmap(
             *graph_paths, srcs, dsts,
             float(J), float(boost_mult), float(budget),
             allowed=allowed, scoop=scoop_arr, tank_jumps=t,
+            grid=counts, gdims=gdims, gorigin=gorigin, gcell=gcell,
         )
+        if _os.environ.get("EDGIS_FGX_DBG") == "1":
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "FGX solve: %s nodes, cost %.0f, %d pops",
+                len(seq) if seq else 0, _cost, _pops,
+            )
     except Exception:
         import logging
 
