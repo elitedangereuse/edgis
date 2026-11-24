@@ -1757,6 +1757,12 @@ def _repair_gaps(
 # tank is CONSERVATIVE (more refuel-eager than real), never unsafe.
 _FGX_TANK_CAP = 4
 
+# Exclude routes passing within this of the galactic core, where the graph
+# builder's candidate cap used to starve the long bands (backbone crawled,
+# Col->SgrA 310 vs 66). Env-overridable so a shell-probe graph (builder v4+)
+# can be validated with the exclusion lifted before changing the default.
+_FGX_CORE_EXCL_LY = float(_os.environ.get("EDGIS_FGX_CORE_EXCL_LY") or "2500")
+
 
 def _fullgraph_solve(
     index: NeutronIndex,
@@ -2029,7 +2035,7 @@ def graph_route(
         fullgraph
         and 1 <= int(tank_jumps) <= 2
         and straight <= 35000.0
-        and _core_dist > 2500.0
+        and _core_dist > _FGX_CORE_EXCL_LY
     ):
         res = _fullgraph_solve(
             index,
