@@ -1133,7 +1133,7 @@ function updateFromRestore() {
   if (!btn) return;
   const show = !!capiStart && $("from").value.trim() !== capiStart;
   btn.hidden = !show;
-  if (show) btn.textContent = `↩ Frontier: ${capiStart}`;
+  if (show) btn.textContent = `↩ Current position: ${capiStart}`;
 }
 async function prefillFromCapi() {
   if (capiPrefilled) return;
