@@ -2023,9 +2023,11 @@ def graph_route(
         np.clip(np.dot(_core - sv, _seg) / np.dot(_seg, _seg), 0.0, 1.0)
     )
     _core_dist = float(np.linalg.norm(_core - (sv + _tt * _seg)))
+    # tank_jumps <= 2 exactly separates the measured winners from the losers:
+    # cutter/type10 (2) win -14..-31; anaconda (3) and courier (4) lose +12/+20.
     if (
         fullgraph
-        and 1 <= int(tank_jumps) <= 3
+        and 1 <= int(tank_jumps) <= 2
         and straight <= 35000.0
         and _core_dist > 2500.0
     ):
