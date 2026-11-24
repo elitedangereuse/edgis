@@ -116,6 +116,7 @@ def build(index_path, out_path, k_far=6, k_near=2, k_scoop=2, kq=2048,
     dist_parts.clear()
     indptr = np.zeros(n + 1, dtype=np.int64)
     np.cumsum(counts, out=indptr[1:])
+    n_banded = len(idx)
     g = csr_matrix((dist.astype(np.float32), idx, indptr), shape=(n, n))
     del idx, dist
 
@@ -193,7 +194,7 @@ def build(index_path, out_path, k_far=6, k_near=2, k_scoop=2, kq=2048,
     # Symmetrize: distances are symmetric, so maximum() unions the structure while
     # keeping the true distance where only one direction kept the edge.
     g = g.maximum(g.T).tocsr()
-    print(f"edges {len(idx):,} raw -> {g.nnz:,} symmetric  "
+    print(f"edges {n_banded:,} banded -> {g.nnz:,} symmetric (incl. probes)  "
           f"mean deg {g.nnz / n:.1f}", flush=True)
     np.savez(out_path, fmt=np.int64(3), indptr=g.indptr.astype(np.int64),
              idx=g.indices.astype(np.int32),
