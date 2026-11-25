@@ -1296,6 +1296,278 @@ fn debug_within<'py>(
         .collect())
 }
 
+/// Full-galaxy KD-tree cache: one tree + coords copy per process, keyed by the
+/// coords array (data pointer + length). Building a 5M-point kiddo tree is ~3 s,
+/// so it must happen ONCE, not per query. The coords are copied out so the GIL
+/// can be released for the search.
+struct OnDemandIndex {
+    tree: KdTree<f64, 3>,
+    coords: Vec<[f64; 3]>,
+}
+
+static TREE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<(usize, usize, std::sync::Arc<OnDemandIndex>)>>,
+> = std::sync::OnceLock::new();
+
+/// On-demand full-galaxy fuel-aware A*: NO materialised graph. Neighbours are
+/// generated per expanded node by a KD-tree radius query at the boosted reach,
+/// so the search has the FULL connectivity (the off-axis neutrons spansh uses,
+/// which a pre-sparsified graph discarded). An ADAPTIVE per-node cap keeps only
+/// the `neighbor_cap` best-toward-goal neighbours when a node has more than that
+/// (the ultra-dense core, ~50k neighbours) -- so the cap bites ONLY where it
+/// must and sparse/off-axis regions keep full connectivity. Fuel state (node, r)
+/// mirrors the B1 model (scoopable landing resets r, a dry hop at r>=tank costs
+/// 3 with the +2 divert folded in). Density heuristic optional.
+#[pyfunction]
+#[pyo3(signature = (coords, srcs, dsts, jump_range, boost_mult, time_budget_s, neighbor_cap, allowed=None, scoop=None, tank_jumps=0, grid=None, gdims=None, gorigin=None, gcell=0.0))]
+#[allow(clippy::too_many_arguments)]
+fn ondemand_search<'py>(
+    py: Python<'py>,
+    coords: PyReadonlyArray2<'py, f64>,
+    srcs: Vec<(usize, f64)>,
+    dsts: Vec<(usize, f64)>,
+    jump_range: f64,
+    boost_mult: f64,
+    time_budget_s: f64,
+    neighbor_cap: usize,
+    allowed: Option<PyReadonlyArray1<'py, u8>>,
+    scoop: Option<PyReadonlyArray1<'py, u8>>,
+    tank_jumps: usize,
+    grid: Option<PyReadonlyArray1<'py, u16>>,
+    gdims: Option<Vec<usize>>,
+    gorigin: Option<Vec<f64>>,
+    gcell: f64,
+) -> PyResult<(Option<Vec<usize>>, f64, u64)> {
+    let allowed_o: Option<Vec<u8>> = match &allowed {
+        Some(a) => Some(a.as_slice()?.to_vec()),
+        None => None,
+    };
+    let scoop_o: Option<Vec<u8>> = match &scoop {
+        Some(s) => Some(s.as_slice()?.to_vec()),
+        None => None,
+    };
+    let grid_o: Option<Vec<u16>> = match &grid {
+        Some(g) => Some(g.as_slice()?.to_vec()),
+        None => None,
+    };
+    let cc_arr = coords.as_array();
+    let key = (cc_arr.as_ptr() as usize, cc_arr.shape()[0]);
+    let cache = TREE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let index = {
+        let mut guard = cache.lock().unwrap();
+        match guard.as_ref() {
+            Some((p, l, idx)) if (*p, *l) == key => idx.clone(),
+            _ => {
+                let cc = coords.as_array();
+                let n = cc.shape()[0];
+                let mut co = Vec::with_capacity(n);
+                let mut tree: KdTree<f64, 3> = KdTree::with_capacity(n);
+                for i in 0..n {
+                    let p = [cc[[i, 0]], cc[[i, 1]], cc[[i, 2]]];
+                    tree.add(&p, i as u64);
+                    co.push(p);
+                }
+                let idx = std::sync::Arc::new(OnDemandIndex { tree, coords: co });
+                *guard = Some((key.0, key.1, idx.clone()));
+                idx
+            }
+        }
+    };
+    Ok(py.allow_threads(move || {
+        let hg: Option<HGrid> = match (&grid_o, &gdims, &gorigin) {
+            (Some(cnt), Some(dm), Some(og))
+                if dm.len() == 3 && og.len() == 3 && gcell > 0.0 =>
+            {
+                let seeds: Vec<[f64; 3]> =
+                    dsts.iter().map(|&(d, _)| index.coords[d]).collect();
+                Some(grid_jumps_to_go(
+                    cnt,
+                    [dm[0], dm[1], dm[2]],
+                    [og[0], og[1], og[2]],
+                    gcell,
+                    &seeds,
+                    jump_range,
+                    boost_mult * jump_range,
+                ))
+            }
+            _ => None,
+        };
+        ondemand_core(
+            &index,
+            &srcs,
+            &dsts,
+            jump_range,
+            boost_mult,
+            time_budget_s,
+            neighbor_cap,
+            allowed_o.as_deref(),
+            scoop_o.as_deref(),
+            tank_jumps,
+            hg.as_ref(),
+        )
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ondemand_core(
+    idx: &OnDemandIndex,
+    srcs: &[(usize, f64)],
+    dsts: &[(usize, f64)],
+    jump_range: f64,
+    boost_mult: f64,
+    time_budget_s: f64,
+    neighbor_cap: usize,
+    allowed: Option<&[u8]>,
+    scoop: Option<&[u8]>,
+    tank_jumps: usize,
+    hg: Option<&HGrid>,
+) -> (Option<Vec<usize>>, f64, u64) {
+    let coords = &idx.coords;
+    let tree = &idx.tree;
+    let n = coords.len();
+    let boost = boost_mult * jump_range;
+    // Fuel state only when a tank + scoop array is given; else plain min-jumps.
+    let fuel = scoop.is_some() && tank_jumps >= 1;
+    let t = if fuel { tank_jumps } else { 0 };
+    let slots = t + 1;
+    let start = Instant::now();
+    let mut best: Vec<f32> = vec![f32::INFINITY; n * slots];
+    let mut par_node: Vec<i32> = vec![-1; n * slots];
+    let mut par_r: Vec<i8> = vec![-1; n * slots];
+    let sidx = |node: usize, r: usize| node * slots + r;
+    // Distance (ly) from a point to the nearest exit candidate.
+    let ddist = |p: &[f64; 3]| -> f64 {
+        dsts.iter()
+            .map(|&(d, _)| {
+                let q = coords[d];
+                OrderedFloat(
+                    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2))
+                        .sqrt(),
+                )
+            })
+            .min()
+            .map(|x| x.0)
+            .unwrap_or(0.0)
+    };
+    let h = |u: usize| -> f64 {
+        let geom = ddist(&coords[u]) / boost;
+        match hg.and_then(|g| g.at(&coords[u])) {
+            Some(gj) => geom.max(gj as f64 * 0.95 - 1.0),
+            None => geom,
+        }
+    };
+    let exit_of: std::collections::HashMap<usize, f64> = dsts.iter().cloned().collect();
+    let mut heap: BinaryHeap<Reverse<(OrderedFloat<f64>, u32, u8)>> = BinaryHeap::new();
+    for &(s, c) in srcs {
+        if (c as f32) < best[sidx(s, 0)] {
+            best[sidx(s, 0)] = c as f32;
+            heap.push(Reverse((OrderedFloat(c + h(s)), s as u32, 0)));
+        }
+    }
+    let mut best_goal = f64::INFINITY;
+    let mut best_dst: i64 = -1;
+    let mut best_dst_r: usize = 0;
+    let mut pops: u64 = 0;
+    // Scratch reused across expansions to avoid per-node allocation.
+    let mut cand: Vec<(f64, usize)> = Vec::new();
+    while let Some(Reverse((OrderedFloat(f), u32u, r8))) = heap.pop() {
+        let u = u32u as usize;
+        let r = r8 as usize;
+        pops += 1;
+        if f >= best_goal {
+            break;
+        }
+        if pops % 16384 == 0 && start.elapsed().as_secs_f64() > time_budget_s {
+            return (None, -1.0, pops);
+        }
+        let gu = best[sidx(u, r)] as f64;
+        if f - h(u) > gu + 1e-6 {
+            continue;
+        }
+        if r > 0 {
+            let base = u * slots;
+            let mut pm = f32::INFINITY;
+            for rr in 0..r {
+                if best[base + rr] < pm {
+                    pm = best[base + rr];
+                }
+            }
+            if pm as f64 <= gu {
+                continue;
+            }
+        }
+        if let Some(&ex) = exit_of.get(&u) {
+            let total = gu + ex;
+            if total < best_goal {
+                best_goal = total;
+                best_dst = u as i64;
+                best_dst_r = r;
+            }
+        }
+        // On-demand neighbours within the boosted reach (weight-1 boost hops).
+        let pu = coords[u];
+        cand.clear();
+        for e in tree.within_unsorted::<SquaredEuclidean>(&pu, boost * boost) {
+            let v = e.item as usize;
+            if v == u {
+                continue;
+            }
+            if let Some(mask) = allowed {
+                if mask[v] == 0 {
+                    continue;
+                }
+            }
+            cand.push((ddist(&coords[v]), v)); // key = progress-to-goal
+        }
+        // Adaptive cap: only the core blows past `neighbor_cap`. Keep the
+        // cap-best toward the goal (smallest dist-to-destination).
+        if neighbor_cap > 0 && cand.len() > neighbor_cap {
+            cand.select_nth_unstable_by(neighbor_cap, |a, b| a.0.partial_cmp(&b.0).unwrap());
+            cand.truncate(neighbor_cap);
+        }
+        for &(_, v) in &cand {
+            let (step, nr) = if fuel {
+                let sc = scoop.map(|s| s[v] != 0).unwrap_or(false);
+                if r >= t {
+                    (3.0, if sc { 0 } else { 1 })
+                } else {
+                    (1.0, if sc { 0 } else { r + 1 })
+                }
+            } else {
+                (1.0, 0)
+            };
+            let ng = gu + step;
+            let base = v * slots;
+            let mut pm = f32::INFINITY;
+            for rr in 0..=nr {
+                if best[base + rr] < pm {
+                    pm = best[base + rr];
+                }
+            }
+            if (ng as f32) < pm {
+                best[sidx(v, nr)] = ng as f32;
+                par_node[sidx(v, nr)] = u as i32;
+                par_r[sidx(v, nr)] = r as i8;
+                heap.push(Reverse((OrderedFloat(ng + h(v)), v as u32, nr as u8)));
+            }
+        }
+    }
+    if best_dst < 0 {
+        return (None, -1.0, pops);
+    }
+    let mut seq = vec![best_dst as usize];
+    let (mut curn, mut curr) = (best_dst as usize, best_dst_r);
+    while par_node[sidx(curn, curr)] >= 0 {
+        let pn = par_node[sidx(curn, curr)] as usize;
+        let pr = par_r[sidx(curn, curr)] as usize;
+        curn = pn;
+        curr = pr;
+        seq.push(curn);
+    }
+    seq.reverse();
+    (Some(seq), best_goal, pops)
+}
+
 #[pymodule]
 fn edgis_route(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(graph_search_range, m)?)?;
@@ -1304,6 +1576,7 @@ fn edgis_route(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(graph_search_fuel_debug, m)?)?;
     m.add_function(wrap_pyfunction!(csr_search, m)?)?;
     m.add_function(wrap_pyfunction!(csr_search_mmap, m)?)?;
+    m.add_function(wrap_pyfunction!(ondemand_search, m)?)?;
     m.add_function(wrap_pyfunction!(debug_within, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())

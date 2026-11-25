@@ -1454,6 +1454,42 @@ _PERMIT_MASK_PATH = _os.environ.get("EDGIS_PERMIT_MASK") or (
 )
 _sparse_graph_cache: object = None
 
+# Fullgraph search backend: "ondemand" (full-galaxy KD-tree, neighbours
+# generated per node -- full connectivity, no sparsifier) or "csr" (the
+# pre-sparsified mmap graph, legacy). On-demand is the design that can beat
+# spansh (full off-axis connectivity + exact), csr was the tractable first cut.
+_FGX_ENGINE = _os.environ.get("EDGIS_FGX_ENGINE") or "ondemand"
+# Adaptive per-node neighbour cap for on-demand: keeps only the N best-toward-
+# goal neighbours when a node has more (the ultra-dense core, ~50k); sparse and
+# off-axis regions stay under the cap and keep full connectivity.
+_FGX_NEIGHBOR_CAP = int(_os.environ.get("EDGIS_FGX_NEIGHBOR_CAP") or "64")
+# Max tank_jumps the fullgraph engine engages for (gate). CSR needed <=2; raise
+# for on-demand once mid-tank is validated.
+_FGX_TANK_MAX = int(_os.environ.get("EDGIS_FGX_TANK_MAX") or "2")
+_permit_mask_cache: object = None
+
+
+def _permit_mask(index):
+    """The not-permit-locked node mask (uint8, 1 = usable), cached. Independent
+    of the graph backend. None when absent/mismatched (the post-check covers)."""
+    global _permit_mask_cache
+    if _permit_mask_cache is not None:
+        return _permit_mask_cache if _permit_mask_cache is not False else None
+    pm = None
+    if _PERMIT_MASK_PATH and _os.path.exists(_PERMIT_MASK_PATH):
+        try:
+            a = np.load(_PERMIT_MASK_PATH)
+            if len(a) == len(index.coords):
+                pm = np.ascontiguousarray(a.astype(np.uint8))
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "permit mask load failed; post-check covers", exc_info=True
+            )
+    _permit_mask_cache = pm if pm is not None else False
+    return pm
+
 
 def _load_sparse_graph(index) -> Optional[tuple]:
     """Resolve the sparse graph's mmap sidecars + permit mask:
@@ -1850,10 +1886,17 @@ def _fullgraph_solve(
             logging.getLogger(__name__).warning("FGX miss: %s", reason)
         return None
 
-    g = _load_sparse_graph(index)
-    if g is None or _native_route is None:
-        return _miss("graph or native kernel unavailable")
-    graph_paths, permit_ok = g
+    if _native_route is None:
+        return _miss("native kernel unavailable")
+    ondemand = _FGX_ENGINE == "ondemand"
+    graph_paths = None
+    if ondemand:
+        permit_ok = _permit_mask(index)
+    else:
+        g = _load_sparse_graph(index)
+        if g is None:
+            return _miss("sparse graph unavailable")
+        graph_paths, permit_ok = g
     boost = boost_mult * J
     sv = np.asarray(src, dtype=np.float64)
     dv = np.asarray(dst, dtype=np.float64)
@@ -1926,12 +1969,21 @@ def _fullgraph_solve(
         if budget <= 1.0:
             return _miss("no time budget left")
         try:
-            seq, _cost, _pops = _native_route.csr_search_mmap(
-                *graph_paths, srcs, dsts,
-                float(J), float(boost_mult), float(budget),
-                allowed=allowed, scoop=scoop_arr, tank_jumps=t,
-                **grid_kw,
-            )
+            if ondemand:
+                seq, _cost, _pops = _native_route.ondemand_search(
+                    index.coords, srcs, dsts,
+                    float(J), float(boost_mult), float(budget),
+                    int(_FGX_NEIGHBOR_CAP),
+                    allowed=allowed, scoop=scoop_arr, tank_jumps=t,
+                    **grid_kw,
+                )
+            else:
+                seq, _cost, _pops = _native_route.csr_search_mmap(
+                    *graph_paths, srcs, dsts,
+                    float(J), float(boost_mult), float(budget),
+                    allowed=allowed, scoop=scoop_arr, tank_jumps=t,
+                    **grid_kw,
+                )
         except Exception:
             logging.getLogger(__name__).warning(
                 "fullgraph csr_search failed; falling through", exc_info=True
@@ -2107,11 +2159,13 @@ def graph_route(
         np.clip(np.dot(_core - sv, _seg) / np.dot(_seg, _seg), 0.0, 1.0)
     )
     _core_dist = float(np.linalg.norm(_core - (sv + _tt * _seg)))
-    # tank_jumps <= 2 exactly separates the measured winners from the losers:
-    # cutter/type10 (2) win -14..-31; anaconda (3) and courier (4) lose +12/+20.
+    # tank_jumps gate: for the CSR engine, <=2 exactly separated winners from
+    # losers (sparsifier/cap overheads sank mid-tank). The on-demand engine has
+    # full off-axis connectivity, so its win class should be WIDER -- raise
+    # EDGIS_FGX_TANK_MAX to validate mid-tank before changing the default.
     if (
         fullgraph
-        and 1 <= int(tank_jumps) <= 2
+        and 1 <= int(tank_jumps) <= _FGX_TANK_MAX
         and straight <= 35000.0
         and _core_dist > _FGX_CORE_EXCL_LY
     ):
