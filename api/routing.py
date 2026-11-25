@@ -1454,11 +1454,15 @@ _PERMIT_MASK_PATH = _os.environ.get("EDGIS_PERMIT_MASK") or (
 )
 _sparse_graph_cache: object = None
 
-# Fullgraph search backend: "ondemand" (full-galaxy KD-tree, neighbours
-# generated per node -- full connectivity, no sparsifier) or "csr" (the
-# pre-sparsified mmap graph, legacy). On-demand is the design that can beat
-# spansh (full off-axis connectivity + exact), csr was the tractable first cut.
-_FGX_ENGINE = _os.environ.get("EDGIS_FGX_ENGINE") or "ondemand"
+# Fullgraph search backend: "csr" (pre-sparsified mmap graph: fast O(1) neighbour
+# lookup, but misses the far off-axis neutrons the sparsifier discarded) or
+# "ondemand" (full-galaxy KD-tree, neighbours per node: full connectivity but
+# each pop pays a full-tree radius query). On-demand was TOO SLOW in the
+# 2026-11-25 test (720k pops, budget-miss on Colonia->Sol even with the density
+# heuristic) -- the per-pop query cost x the frontier size blows the budget. CSR
+# is the working default; on-demand stays available for the bidirectional
+# experiment (meet-in-the-middle cuts the frontier that makes it slow).
+_FGX_ENGINE = _os.environ.get("EDGIS_FGX_ENGINE") or "csr"
 # Adaptive per-node neighbour cap for on-demand: keeps only the N best-toward-
 # goal neighbours when a node has more (the ultra-dense core, ~50k); sparse and
 # off-axis regions stay under the cap and keep full connectivity.
