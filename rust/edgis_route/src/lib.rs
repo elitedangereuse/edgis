@@ -1309,6 +1309,33 @@ static TREE_CACHE: std::sync::OnceLock<
     std::sync::Mutex<Option<(usize, usize, std::sync::Arc<OnDemandIndex>)>>,
 > = std::sync::OnceLock::new();
 
+/// Shared full-galaxy KD-tree + coords, built once per coords array (keyed by data
+/// pointer + length) and reused across `ondemand_search` / `backward_min_jumps` /
+/// `boundary_mask` -- building the 5M-point tree is ~3 s, so it must not repeat.
+fn get_ondemand_index(coords: &PyReadonlyArray2<'_, f64>) -> std::sync::Arc<OnDemandIndex> {
+    let cc_arr = coords.as_array();
+    let key = (cc_arr.as_ptr() as usize, cc_arr.shape()[0]);
+    let cache = TREE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = cache.lock().unwrap();
+    match guard.as_ref() {
+        Some((p, l, idx)) if (*p, *l) == key => idx.clone(),
+        _ => {
+            let cc = coords.as_array();
+            let n = cc.shape()[0];
+            let mut co = Vec::with_capacity(n);
+            let mut tree: KdTree<f64, 3> = KdTree::with_capacity(n);
+            for i in 0..n {
+                let p = [cc[[i, 0]], cc[[i, 1]], cc[[i, 2]]];
+                tree.add(&p, i as u64);
+                co.push(p);
+            }
+            let idx = std::sync::Arc::new(OnDemandIndex { tree, coords: co });
+            *guard = Some((key.0, key.1, idx.clone()));
+            idx
+        }
+    }
+}
+
 /// On-demand full-galaxy fuel-aware A*: NO materialised graph. Neighbours are
 /// generated per expanded node by a KD-tree radius query at the boosted reach,
 /// so the search has the FULL connectivity (the off-axis neutrons spansh uses,
@@ -1319,7 +1346,7 @@ static TREE_CACHE: std::sync::OnceLock<
 /// mirrors the B1 model (scoopable landing resets r, a dry hop at r>=tank costs
 /// 3 with the +2 divert folded in). Density heuristic optional.
 #[pyfunction]
-#[pyo3(signature = (coords, srcs, dsts, jump_range, boost_mult, time_budget_s, neighbor_cap, allowed=None, scoop=None, tank_jumps=0, grid=None, gdims=None, gorigin=None, gcell=0.0))]
+#[pyo3(signature = (coords, srcs, dsts, jump_range, boost_mult, time_budget_s, neighbor_cap, allowed=None, scoop=None, tank_jumps=0, grid=None, gdims=None, gorigin=None, gcell=0.0, hfield=None, gap_k=0, boundary=None, is_neutron=None, ffield=None))]
 #[allow(clippy::too_many_arguments)]
 fn ondemand_search<'py>(
     py: Python<'py>,
@@ -1337,6 +1364,28 @@ fn ondemand_search<'py>(
     gdims: Option<Vec<usize>>,
     gorigin: Option<Vec<f64>>,
     gcell: f64,
+    // Precomputed per-node min-jumps-to-goal field (from `backward_min_jumps`),
+    // used DIRECTLY as the A* heuristic (exact relaxed cost-to-go = ALT/landmark).
+    // -1 marks a node unreachable to the goal in the relaxed graph (pruned). This
+    // is the frontier-collapse lever: a near-exact h replaces the weak geometric
+    // dist/boost estimate that let the on-demand frontier explode.
+    hfield: Option<PyReadonlyArray1<'py, i32>>,
+    // Void-crossing: gap edges at boundary nodes (0 = off, pure boost graph). Must
+    // match the gap_k the hfield was built with so the heuristic stays exact.
+    gap_k: usize,
+    // Optional precomputed void-boundary mask (`boundary_mask`). When given, gap
+    // edges require BOTH endpoints boundary (symmetric graph => exact field) and
+    // the hot loop skips per-node centroid work. Must match the mask the hfield
+    // was built with.
+    boundary: Option<PyReadonlyArray1<'py, u8>>,
+    // Per-node boost flag (1 = neutron/white-dwarf: reach = boost_mult*J; 0 = plain
+    // bridge star: reach = J). When given, the graph is the mixed neutron+bridge-star
+    // model that crosses the croix-noire voids with REAL symmetric regular edges, and
+    // the synthetic gap machinery is bypassed. Must match the hfield's is_neutron.
+    is_neutron: Option<PyReadonlyArray1<'py, u8>>,
+    // Fuel-aware cost-to-go field (size n*(tank_jumps+1), from backward_fuel_field):
+    // EXACT per-(node,r) heuristic -> optimal A* with no weight. Beats hfield.
+    ffield: Option<PyReadonlyArray1<'py, i32>>,
 ) -> PyResult<(Option<Vec<usize>>, f64, u64)> {
     let allowed_o: Option<Vec<u8>> = match &allowed {
         Some(a) => Some(a.as_slice()?.to_vec()),
@@ -1346,33 +1395,27 @@ fn ondemand_search<'py>(
         Some(s) => Some(s.as_slice()?.to_vec()),
         None => None,
     };
+    let hfield_o: Option<Vec<i32>> = match &hfield {
+        Some(h) => Some(h.as_slice()?.to_vec()),
+        None => None,
+    };
     let grid_o: Option<Vec<u16>> = match &grid {
         Some(g) => Some(g.as_slice()?.to_vec()),
         None => None,
     };
-    let cc_arr = coords.as_array();
-    let key = (cc_arr.as_ptr() as usize, cc_arr.shape()[0]);
-    let cache = TREE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
-    let index = {
-        let mut guard = cache.lock().unwrap();
-        match guard.as_ref() {
-            Some((p, l, idx)) if (*p, *l) == key => idx.clone(),
-            _ => {
-                let cc = coords.as_array();
-                let n = cc.shape()[0];
-                let mut co = Vec::with_capacity(n);
-                let mut tree: KdTree<f64, 3> = KdTree::with_capacity(n);
-                for i in 0..n {
-                    let p = [cc[[i, 0]], cc[[i, 1]], cc[[i, 2]]];
-                    tree.add(&p, i as u64);
-                    co.push(p);
-                }
-                let idx = std::sync::Arc::new(OnDemandIndex { tree, coords: co });
-                *guard = Some((key.0, key.1, idx.clone()));
-                idx
-            }
-        }
+    let bound_o: Option<Vec<u8>> = match &boundary {
+        Some(b) => Some(b.as_slice()?.to_vec()),
+        None => None,
     };
+    let neut_o: Option<Vec<u8>> = match &is_neutron {
+        Some(nn) => Some(nn.as_slice()?.to_vec()),
+        None => None,
+    };
+    let ffield_o: Option<Vec<i32>> = match &ffield {
+        Some(ff) => Some(ff.as_slice()?.to_vec()),
+        None => None,
+    };
+    let index = get_ondemand_index(&coords);
     Ok(py.allow_threads(move || {
         let hg: Option<HGrid> = match (&grid_o, &gdims, &gorigin) {
             (Some(cnt), Some(dm), Some(og))
@@ -1404,6 +1447,11 @@ fn ondemand_search<'py>(
             scoop_o.as_deref(),
             tank_jumps,
             hg.as_ref(),
+            hfield_o.as_deref(),
+            gap_k,
+            bound_o.as_deref(),
+            neut_o.as_deref(),
+            ffield_o.as_deref(),
         )
     }))
 }
@@ -1421,6 +1469,14 @@ fn ondemand_core(
     scoop: Option<&[u8]>,
     tank_jumps: usize,
     hg: Option<&HGrid>,
+    hfield: Option<&[i32]>,
+    gap_k: usize,
+    boundary: Option<&[u8]>,
+    is_neutron: Option<&[u8]>,
+    // Fuel-aware heuristic field, size n*(tank+1), from `backward_fuel_field`. When
+    // present it is the EXACT fuel cost-to-go per (node, r) -> A* stays optimal with
+    // no weight. Takes precedence over hfield. slots must match (tank_jumps+1).
+    ffield: Option<&[i32]>,
 ) -> (Option<Vec<usize>>, f64, u64) {
     let coords = &idx.coords;
     let tree = &idx.tree;
@@ -1449,19 +1505,46 @@ fn ondemand_core(
             .map(|x| x.0)
             .unwrap_or(0.0)
     };
-    let h = |u: usize| -> f64 {
+    let h = |u: usize, r: usize| -> f64 {
         let geom = ddist(&coords[u]) / boost;
+        // Fuel-aware field (ffield) wins: EXACT fuel cost-to-go from the (node, r)
+        // state, so A* needs NO weight and stays optimal. Indexed by the live fuel
+        // state r. Else the no-fuel min-jumps field (hfield, per node), else geom.
+        // -1 = unreachable => +inf (prune). Max with geom so a partial field can
+        // never under-cut the geometric floor.
+        if let Some(ff) = ffield {
+            let hj = ff[u * slots + r];
+            if hj < 0 {
+                return f64::INFINITY;
+            }
+            return (hj as f64).max(geom);
+        }
+        if let Some(hf) = hfield {
+            let hj = hf[u];
+            if hj < 0 {
+                return f64::INFINITY;
+            }
+            return (hj as f64).max(geom);
+        }
         match hg.and_then(|g| g.at(&coords[u])) {
             Some(gj) => geom.max(gj as f64 * 0.95 - 1.0),
             None => geom,
         }
     };
     let exit_of: std::collections::HashMap<usize, f64> = dsts.iter().cloned().collect();
-    let mut heap: BinaryHeap<Reverse<(OrderedFloat<f64>, u32, u8)>> = BinaryHeap::new();
+    // Heap key = (f, -g, node, r). With an EXACT heuristic (ffield) every expanded
+    // state has f == C*, so A* would otherwise flood the whole fuel-state degeneracy
+    // plateau (many (node,r) tie at the optimum). The -g tie-break pops the DEEPEST
+    // (largest g => smallest h => closest-to-goal) equal-f state first, so the search
+    // DIVES to the goal along the plateau instead of fanning across it; the first goal
+    // pop then sets best_goal == C* and the next pop (f >= best_goal) breaks. Pure
+    // efficiency: tie order never affects the optimal cost.
+    let mut heap: BinaryHeap<Reverse<(OrderedFloat<f64>, OrderedFloat<f64>, u32, u8)>> =
+        BinaryHeap::new();
     for &(s, c) in srcs {
         if (c as f32) < best[sidx(s, 0)] {
             best[sidx(s, 0)] = c as f32;
-            heap.push(Reverse((OrderedFloat(c + h(s)), s as u32, 0)));
+            heap.push(Reverse((OrderedFloat(c + h(s, 0)), OrderedFloat(-c), s as u32, 0)));
         }
     }
     let mut best_goal = f64::INFINITY;
@@ -1470,7 +1553,7 @@ fn ondemand_core(
     let mut pops: u64 = 0;
     // Scratch reused across expansions to avoid per-node allocation.
     let mut cand: Vec<(f64, usize)> = Vec::new();
-    while let Some(Reverse((OrderedFloat(f), u32u, r8))) = heap.pop() {
+    while let Some(Reverse((OrderedFloat(f), _, u32u, r8))) = heap.pop() {
         let u = u32u as usize;
         let r = r8 as usize;
         pops += 1;
@@ -1481,7 +1564,7 @@ fn ondemand_core(
             return (None, -1.0, pops);
         }
         let gu = best[sidx(u, r)] as f64;
-        if f - h(u) > gu + 1e-6 {
+        if f - h(u, r) > gu + 1e-6 {
             continue;
         }
         if r > 0 {
@@ -1504,10 +1587,20 @@ fn ondemand_core(
                 best_dst_r = r;
             }
         }
-        // On-demand neighbours within the boosted reach (weight-1 boost hops).
+        // On-demand neighbours within reach. In the mixed bridge-star model
+        // (is_neutron given), reach = boost only FROM a neutron, else the plain
+        // jump range J -- real regular edges cross the voids. Else uniform boost.
+        // Accumulate the neighbour centroid (over ALL neighbours, before the cap)
+        // for the void-boundary gate -- identical to the field's gate.
         let pu = coords[u];
+        let reach_u = match is_neutron {
+            Some(nn) if nn[u] == 0 => jump_range,
+            _ => boost,
+        };
         cand.clear();
-        for e in tree.within_unsorted::<SquaredEuclidean>(&pu, boost * boost) {
+        let mut deg = 0usize;
+        let (mut cx, mut cy, mut cz) = (0.0f64, 0.0f64, 0.0f64);
+        for e in tree.within_unsorted::<SquaredEuclidean>(&pu, reach_u * reach_u) {
             let v = e.item as usize;
             if v == u {
                 continue;
@@ -1517,7 +1610,12 @@ fn ondemand_core(
                     continue;
                 }
             }
-            cand.push((ddist(&coords[v]), v)); // key = progress-to-goal
+            let pv = coords[v];
+            deg += 1;
+            cx += pv[0] - pu[0];
+            cy += pv[1] - pu[1];
+            cz += pv[2] - pu[2];
+            cand.push((ddist(&pv), v)); // key = progress-to-goal
         }
         // Adaptive cap: only the core blows past `neighbor_cap`. Keep the
         // cap-best toward the goal (smallest dist-to-destination).
@@ -1548,7 +1646,55 @@ fn ondemand_core(
                 best[sidx(v, nr)] = ng as f32;
                 par_node[sidx(v, nr)] = u as i32;
                 par_r[sidx(v, nr)] = r as i8;
-                heap.push(Reverse((OrderedFloat(ng + h(v)), v as u32, nr as u8)));
+                heap.push(Reverse((OrderedFloat(ng + h(v, nr)), OrderedFloat(-ng), v as u32, nr as u8)));
+            }
+        }
+        // Void-crossing: at a boundary node (sparse/one-sided neighbourhood) add
+        // gap bridges across the croix-noire slabs, cost `boosted_jumps`. In fuel
+        // mode a bridge is `c` regular jumps draining the tank (scoopable target
+        // refuels); no-fuel treats it as a plain cost-`c` edge.
+        if gap_k > 0 && is_neutron.is_none() {
+            // Boundary gate: the precomputed mask (symmetric gap graph) when given,
+            // else the on-the-fly anisotropy/degree test from this node's neighbours.
+            let at_boundary = match boundary {
+                Some(b) => b[u] != 0,
+                None => {
+                    let off = if deg > 0 {
+                        ((cx / deg as f64).powi(2)
+                            + (cy / deg as f64).powi(2)
+                            + (cz / deg as f64).powi(2))
+                        .sqrt()
+                    } else {
+                        f64::INFINITY
+                    };
+                    is_void_boundary(deg, off, boost)
+                }
+            };
+            if at_boundary {
+                for (v, c) in
+                    gap_neighbours(tree, u, boost, jump_range, gap_k, allowed, &pu, deg, boundary)
+                {
+                    let (step, nr) = if fuel {
+                        let sc = scoop.map(|s| s[v] != 0).unwrap_or(false);
+                        (c as f64, if sc { 0 } else { (r + c as usize).min(t) })
+                    } else {
+                        (c as f64, 0)
+                    };
+                    let ng = gu + step;
+                    let base = v * slots;
+                    let mut pm = f32::INFINITY;
+                    for rr in 0..=nr {
+                        if best[base + rr] < pm {
+                            pm = best[base + rr];
+                        }
+                    }
+                    if (ng as f32) < pm {
+                        best[sidx(v, nr)] = ng as f32;
+                        par_node[sidx(v, nr)] = u as i32;
+                        par_r[sidx(v, nr)] = r as i8;
+                        heap.push(Reverse((OrderedFloat(ng + h(v, nr)), OrderedFloat(-ng), v as u32, nr as u8)));
+                    }
+                }
             }
         }
     }
@@ -1568,6 +1714,588 @@ fn ondemand_core(
     (Some(seq), best_goal, pops)
 }
 
+// Void-crossing (gap-edge) tuning. A node is a "void boundary" -- it needs gap
+// edges to bridge a neutron desert -- when it has few boost neighbours (sparse)
+// OR they are lopsided to one side (the other side is void). Direction-free so
+// the field and the forward search share an IDENTICAL graph.
+const GAP_ANISO_FRAC: f64 = 0.15;
+const GAP_MIN_DEG: usize = 12;
+
+#[inline]
+fn is_void_boundary(deg: usize, centroid_off: f64, boost: f64) -> bool {
+    deg < GAP_MIN_DEG || centroid_off > boost * GAP_ANISO_FRAC
+}
+
+/// Gap (void-crossing) edges from node `u`: the nearest `gap_k` neutrons BEYOND
+/// boost reach but within the max bridge (32 J), each priced as a boosted
+/// multi-jump bridge (`boosted_jumps`: boost off the current neutron, then regular
+/// jumps across the desert). Uses a BOUNDED k-NN (nearest_n), not a 32 J radius
+/// query -- a radius query returns thousands of in-reach neutrons and cost 661s
+/// over 5M nodes; the nearest few beyond-boost is all a bridge needs. `deg` (the
+/// node's boost-neighbour count) sizes the probe so a one-sided high-degree
+/// boundary node still sees past its own side. Mirrors the corridor gap model
+/// minus its goal-directional filter, so the backward field and the forward search
+/// generate the SAME edges (=> the field stays an exact cost-to-go for the search).
+#[allow(clippy::too_many_arguments)]
+fn gap_neighbours(
+    tree: &KdTree<f64, 3>,
+    u: usize,
+    boost: f64,
+    j: f64,
+    gap_k: usize,
+    allowed: Option<&[u8]>,
+    pu: &[f64; 3],
+    deg: usize,
+    boundary: Option<&[u8]>,
+) -> Vec<(usize, i64)> {
+    // Probe past the within-boost ring (deg of them, nearest) plus a margin for
+    // masked-out / the gap_k we keep. nearest_n returns ascending by distance.
+    let max_bridge = GAP_RADII_J[GAP_RADII_J.len() - 1] * j;
+    let qty = (deg + gap_k + 32).max(64);
+    let mut out: Vec<(usize, i64)> = Vec::with_capacity(gap_k);
+    for e in tree.nearest_n::<SquaredEuclidean>(pu, qty) {
+        let v = e.item as usize;
+        if v == u {
+            continue;
+        }
+        let d = e.distance.sqrt();
+        if d <= boost + 1e-6 {
+            continue; // already reachable as a boost neighbour, not a gap target
+        }
+        if d > max_bridge {
+            break; // nearest_n is sorted; nothing closer remains
+        }
+        if let Some(m) = allowed {
+            if m[v] == 0 {
+                continue;
+            }
+        }
+        // SYMMETRIC gate: when a boundary mask is given, keep only boundary targets.
+        // A gap edge then exists iff BOTH endpoints are boundary -> the gap graph is
+        // undirected -> the backward field is the exact cost-to-go the forward search
+        // pays (no x->Sol vs Sol->x skew that inflates the frontier).
+        if let Some(b) = boundary {
+            if b[v] == 0 {
+                continue;
+            }
+        }
+        out.push((v, boosted_jumps(d, j, boost)));
+        if out.len() >= gap_k {
+            break;
+        }
+    }
+    out
+}
+
+/// Per-node void-boundary mask (1 = boundary) over the full boost graph: one pass,
+/// each node's within-boost neighbourhood -> [`is_void_boundary`]. Ship/destination
+/// agnostic + cacheable (one 5M-byte array). Feeding it to `backward_min_jumps` and
+/// `ondemand_search` makes gap edges SYMMETRIC (both endpoints must be boundary) and
+/// skips the per-expansion centroid work in the hot loop.
+#[pyfunction]
+#[pyo3(signature = (coords, jump_range, boost_mult, allowed=None))]
+fn boundary_mask<'py>(
+    py: Python<'py>,
+    coords: PyReadonlyArray2<'py, f64>,
+    jump_range: f64,
+    boost_mult: f64,
+    allowed: Option<PyReadonlyArray1<'py, u8>>,
+) -> PyResult<Vec<u8>> {
+    let allowed_o: Option<Vec<u8>> = match &allowed {
+        Some(a) => Some(a.as_slice()?.to_vec()),
+        None => None,
+    };
+    let index = get_ondemand_index(&coords);
+    Ok(py.allow_threads(move || {
+        let coords = &index.coords;
+        let tree = &index.tree;
+        let n = coords.len();
+        let boost = boost_mult * jump_range;
+        let r2 = boost * boost;
+        let am = allowed_o.as_deref();
+        let mut mask = vec![0u8; n];
+        for u in 0..n {
+            if let Some(m) = am {
+                if m[u] == 0 {
+                    continue;
+                }
+            }
+            let pu = coords[u];
+            let mut deg = 0usize;
+            let (mut cx, mut cy, mut cz) = (0.0f64, 0.0f64, 0.0f64);
+            for e in tree.within_unsorted::<SquaredEuclidean>(&pu, r2) {
+                let v = e.item as usize;
+                if v == u {
+                    continue;
+                }
+                if let Some(m) = am {
+                    if m[v] == 0 {
+                        continue;
+                    }
+                }
+                let pv = coords[v];
+                deg += 1;
+                cx += pv[0] - pu[0];
+                cy += pv[1] - pu[1];
+                cz += pv[2] - pu[2];
+            }
+            let off = if deg > 0 {
+                ((cx / deg as f64).powi(2)
+                    + (cy / deg as f64).powi(2)
+                    + (cz / deg as f64).powi(2))
+                .sqrt()
+            } else {
+                f64::INFINITY
+            };
+            if is_void_boundary(deg, off, boost) {
+                mask[u] = 1;
+            }
+        }
+        mask
+    }))
+}
+
+/// Backward min-jumps field: one BFS from the goal node(s) over the boost-reach
+/// graph, returning a per-node i32 field = exact minimum boost-jumps from each
+/// node to the goal in the fuel-RELAXED graph (every within-reach hop costs 1).
+/// -1 marks a node the goal cannot reach. The boost-reach graph is undirected
+/// (within(u,boost) <=> within(v,boost)), so a single backward BFS gives the
+/// exact cost-to-go for EVERY node -- this is the cacheable ALT/landmark
+/// heuristic the RF-A* plan feeds into `ondemand_search` (hfield) to collapse
+/// the forward frontier. Ship-agnostic (min-jumps only); `allowed` optionally
+/// restricts to usable nodes (companion/permit mask) to match the forward search.
+/// `gap_k > 0` adds void-crossing gap edges at boundary nodes (cost > 1) so the
+/// field spans the croix-noire slabs that fragment the pure-boost graph; it is
+/// then a Dijkstra, not a BFS. `gap_k = 0` = the pure boost-BFS (back-compatible).
+/// Offline cost: one full-graph sweep (each node settled once); minutes on 5M
+/// nodes, run with nice. The KD-tree is the shared process cache (built once).
+#[pyfunction]
+#[pyo3(signature = (coords, goals, jump_range, boost_mult, allowed=None, gap_k=0, boundary=None, is_neutron=None))]
+fn backward_min_jumps<'py>(
+    py: Python<'py>,
+    coords: PyReadonlyArray2<'py, f64>,
+    goals: Vec<usize>,
+    jump_range: f64,
+    boost_mult: f64,
+    allowed: Option<PyReadonlyArray1<'py, u8>>,
+    gap_k: usize,
+    boundary: Option<PyReadonlyArray1<'py, u8>>,
+    // Mixed bridge-star model (see `ondemand_search`): when given, the field is the
+    // EXACT backward min-jumps over the real neutron+bridge-star graph. In-edges are
+    // REVERSED to respect the physical boost-direction asymmetry (a neutron reaches a
+    // bridge star one-way): predecessors of w = {within J of w} U {neutrons within
+    // boost of w}. All cost 1, so gap edges are bypassed.
+    is_neutron: Option<PyReadonlyArray1<'py, u8>>,
+) -> PyResult<Vec<i32>> {
+    let allowed_o: Option<Vec<u8>> = match &allowed {
+        Some(a) => Some(a.as_slice()?.to_vec()),
+        None => None,
+    };
+    let bound_o: Option<Vec<u8>> = match &boundary {
+        Some(b) => Some(b.as_slice()?.to_vec()),
+        None => None,
+    };
+    let neut_o: Option<Vec<u8>> = match &is_neutron {
+        Some(nn) => Some(nn.as_slice()?.to_vec()),
+        None => None,
+    };
+    let index = get_ondemand_index(&coords);
+    Ok(py.allow_threads(move || {
+        let coords = &index.coords;
+        let tree = &index.tree;
+        let n = coords.len();
+        let boost = boost_mult * jump_range;
+        let r2 = boost * boost;
+        let am = allowed_o.as_deref();
+        let bm = bound_o.as_deref();
+        let nm = neut_o.as_deref();
+        let jr = jump_range;
+        let mut dist: Vec<i32> = vec![-1; n];
+        // Dijkstra: boost edges cost 1, gap edges cost `boosted_jumps` (>1). With
+        // gap_k=0 all edges cost 1, so this degenerates to the boost-BFS.
+        let mut heap: BinaryHeap<Reverse<(i32, u32)>> = BinaryHeap::new();
+        for &g in &goals {
+            if g < n && dist[g] < 0 {
+                if let Some(mask) = am {
+                    if mask[g] == 0 {
+                        continue;
+                    }
+                }
+                dist[g] = 0;
+                heap.push(Reverse((0, g as u32)));
+            }
+        }
+        while let Some(Reverse((d, u32u))) = heap.pop() {
+            let u = u32u as usize;
+            if d > dist[u] {
+                continue; // stale heap entry
+            }
+            let pu = coords[u];
+            // Boost neighbours (cost 1); accumulate the neighbour centroid for the
+            // void-boundary gate in the same pass.
+            let mut deg = 0usize;
+            let (mut cx, mut cy, mut cz) = (0.0f64, 0.0f64, 0.0f64);
+            for e in tree.within_unsorted::<SquaredEuclidean>(&pu, r2) {
+                let v = e.item as usize;
+                if v == u {
+                    continue;
+                }
+                if let Some(mask) = am {
+                    if mask[v] == 0 {
+                        continue;
+                    }
+                }
+                // Mixed bridge-star model: REVERSED in-edge filter. A predecessor v
+                // reaches u (v->u forward) iff u is within v's reach: always if
+                // |u-v|<=J (reach>=J for any star), else only if v is a neutron
+                // (reach=boost). All cost 1.
+                if let Some(nn) = nm {
+                    if e.distance.sqrt() > jr + 1e-6 && nn[v] == 0 {
+                        continue;
+                    }
+                }
+                let pv = coords[v];
+                deg += 1;
+                cx += pv[0] - pu[0];
+                cy += pv[1] - pu[1];
+                cz += pv[2] - pu[2];
+                let nd = d + 1;
+                if dist[v] < 0 || nd < dist[v] {
+                    dist[v] = nd;
+                    heap.push(Reverse((nd, v as u32)));
+                }
+            }
+            if gap_k > 0 && nm.is_none() {
+                let at_boundary = match bm {
+                    Some(b) => b[u] != 0,
+                    None => {
+                        let off = if deg > 0 {
+                            ((cx / deg as f64).powi(2)
+                                + (cy / deg as f64).powi(2)
+                                + (cz / deg as f64).powi(2))
+                            .sqrt()
+                        } else {
+                            f64::INFINITY
+                        };
+                        is_void_boundary(deg, off, boost)
+                    }
+                };
+                if at_boundary {
+                    for (v, c) in gap_neighbours(tree, u, boost, jump_range, gap_k, am, &pu, deg, bm)
+                    {
+                        let nd = d + c as i32;
+                        if dist[v] < 0 || nd < dist[v] {
+                            dist[v] = nd;
+                            heap.push(Reverse((nd, v as u32)));
+                        }
+                    }
+                }
+            }
+        }
+        dist
+    }))
+}
+
+/// Backward FUEL cost-to-go field over (node, r) states (r = jumps since the last
+/// scoop, 0..tank). Returns an i32 array of size n*(tank+1), indexed [node*(tank+1)+r]
+/// = min fuel-cost from being at `node` with fuel-state `r` to the goal, EXACT under
+/// the same fuel model `ondemand_search` flies (dry hop at r==tank costs 3 incl. the
+/// +2 divert; a scoopable landing resets r to 0). Feeding this to `ondemand_search`
+/// (ffield) makes the forward A* optimal with NO weight, collapsing the frontier that
+/// the no-fuel field left fat once diverts enter. It is a backward Dijkstra that
+/// INVERTS the forward transition: when a state (v, rv) is settled, its predecessors
+/// (u, r) are the states that jump INTO it -- scoopable v only has rv==0 preds (all r,
+/// cost 1 or 3-if-dry); non-scoopable v has rv>=1 preds from (u, rv-1) cost 1, plus
+/// rv==1 also from the dry (u, tank) cost 3. Spatial preds use the reversed reach
+/// query (within J of v, or neutrons within boost of v). -1 = unreachable. Ship-
+/// parameterized by tank_jumps + scoop + J; ~(tank+1)x the no-fuel build, cacheable.
+#[pyfunction]
+#[pyo3(signature = (coords, goals, jump_range, boost_mult, scoop, tank_jumps, is_neutron=None, allowed=None))]
+#[allow(clippy::too_many_arguments)]
+fn backward_fuel_field<'py>(
+    py: Python<'py>,
+    coords: PyReadonlyArray2<'py, f64>,
+    goals: Vec<usize>,
+    jump_range: f64,
+    boost_mult: f64,
+    scoop: PyReadonlyArray1<'py, u8>,
+    tank_jumps: usize,
+    is_neutron: Option<PyReadonlyArray1<'py, u8>>,
+    allowed: Option<PyReadonlyArray1<'py, u8>>,
+) -> PyResult<Vec<i32>> {
+    let scoop_o: Vec<u8> = scoop.as_slice()?.to_vec();
+    let neut_o: Option<Vec<u8>> = match &is_neutron {
+        Some(nn) => Some(nn.as_slice()?.to_vec()),
+        None => None,
+    };
+    let allowed_o: Option<Vec<u8>> = match &allowed {
+        Some(a) => Some(a.as_slice()?.to_vec()),
+        None => None,
+    };
+    let index = get_ondemand_index(&coords);
+    Ok(py.allow_threads(move || {
+        let coords = &index.coords;
+        let tree = &index.tree;
+        let n = coords.len();
+        let boost = boost_mult * jump_range;
+        let r2 = boost * boost;
+        let jr = jump_range;
+        let t = tank_jumps.max(1);
+        let slots = t + 1;
+        let sc = &scoop_o;
+        let nm = neut_o.as_deref();
+        let am = allowed_o.as_deref();
+        let sidx = |node: usize, r: usize| node * slots + r;
+        let mut dist: Vec<i32> = vec![-1; n * slots];
+        let mut heap: BinaryHeap<Reverse<(i32, u32, u8)>> = BinaryHeap::new();
+        // Goal: arriving at a goal node ends the route at ANY fuel state -> cost 0.
+        for &g in &goals {
+            if g >= n {
+                continue;
+            }
+            if let Some(m) = am {
+                if m[g] == 0 {
+                    continue;
+                }
+            }
+            for r in 0..=t {
+                if dist[sidx(g, r)] < 0 {
+                    dist[sidx(g, r)] = 0;
+                    heap.push(Reverse((0, g as u32, r as u8)));
+                }
+            }
+        }
+        while let Some(Reverse((dv, vu, rvu))) = heap.pop() {
+            let v = vu as usize;
+            let rv = rvu as usize;
+            if dv > dist[sidx(v, rv)] {
+                continue; // stale
+            }
+            let v_scoop = sc[v] != 0;
+            // Which predecessors exist is decided by (v_scoop, rv); skip the spatial
+            // query entirely for states with no predecessors.
+            if v_scoop && rv != 0 {
+                continue; // scoopable nodes are only ever ARRIVED-AT with r=0
+            }
+            if !v_scoop && rv == 0 {
+                continue; // a non-scoopable node never resets r to 0
+            }
+            let pv = coords[v];
+            for e in tree.within_unsorted::<SquaredEuclidean>(&pv, r2) {
+                let u = e.item as usize;
+                if u == v {
+                    continue;
+                }
+                if let Some(m) = am {
+                    if m[u] == 0 {
+                        continue;
+                    }
+                }
+                // Reversed reach: u jumps to v iff v is within u's reach (any star
+                // within J, or a neutron within boost).
+                if e.distance.sqrt() > jr + 1e-6 && nm.map_or(false, |m| m[u] == 0) {
+                    continue;
+                }
+                let mut relax = |r: usize, step: i32| {
+                    let nd = dv + step;
+                    let idx = sidx(u, r);
+                    if dist[idx] < 0 || nd < dist[idx] {
+                        dist[idx] = nd;
+                        heap.push(Reverse((nd, u as u32, r as u8)));
+                    }
+                };
+                if v_scoop {
+                    // rv == 0: reachable from ANY fuel state r (cost 1, or 3 if dry).
+                    for r in 0..=t {
+                        relax(r, if r < t { 1 } else { 3 });
+                    }
+                } else {
+                    // rv in 1..=t: from (u, rv-1) with a normal cost-1 jump.
+                    relax(rv - 1, 1);
+                    // rv == 1 is ALSO the dry landing from a full tank (u, t), cost 3.
+                    if rv == 1 {
+                        relax(t, 3);
+                    }
+                }
+            }
+        }
+        dist
+    }))
+}
+
+// --- CCH feasibility probe: contract a region, measure shortcut blow-up. ---
+use std::collections::HashMap;
+
+fn cch_witness(
+    adj: &[HashMap<usize, u32>],
+    u: usize,
+    w: usize,
+    banned: usize,
+    maxcost: u32,
+    limit: usize,
+) -> bool {
+    let mut dist: HashMap<usize, u32> = HashMap::new();
+    dist.insert(u, 0);
+    let mut heap: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
+    heap.push(Reverse((0, u)));
+    let mut settled = 0usize;
+    while let Some(Reverse((d, x))) = heap.pop() {
+        if d > *dist.get(&x).unwrap_or(&u32::MAX) {
+            continue;
+        }
+        if x == w {
+            return d <= maxcost;
+        }
+        if d >= maxcost {
+            break;
+        }
+        settled += 1;
+        if settled > limit {
+            return false; // give up -> treat as no witness (over-counts shortcuts)
+        }
+        for (&y, &wt) in &adj[x] {
+            if y == banned {
+                continue;
+            }
+            let nd = d + wt;
+            if nd < *dist.get(&y).unwrap_or(&u32::MAX) {
+                dist.insert(y, nd);
+                heap.push(Reverse((nd, y)));
+            }
+        }
+    }
+    false
+}
+
+fn cch_edge_diff(adj: &[HashMap<usize, u32>], v: usize, limit: usize) -> i64 {
+    let nb: Vec<(usize, u32)> = adj[v].iter().map(|(&k, &w)| (k, w)).collect();
+    let mut sc = 0i64;
+    for i in 0..nb.len() {
+        for j in (i + 1)..nb.len() {
+            let need = nb[i].1 + nb[j].1;
+            if !cch_witness(adj, nb[i].0, nb[j].0, v, need, limit) {
+                sc += 1;
+            }
+        }
+    }
+    sc - nb.len() as i64
+}
+
+/// Contract an n-node region (unit-weight edges) with edge-difference lazy
+/// ordering + bounded-Dijkstra witness search. Full-debug telemetry: returns
+/// (shortcuts, max_degree_ever, contracted, pq_init_ms, trend) where each trend
+/// row is (order, cum_shortcuts, window_shortcuts, edges_remaining,
+/// max_deg_remaining, mean_deg_remaining_x100, max_shortcut_weight) -- so the
+/// caller can watch the shortcut RATE and the remaining-graph degree and see
+/// exactly where any explosion happens. Witness limit over-counts shortcuts
+/// when it gives up (conservative). report_every rows the trend.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn cch_contract(
+    py: Python<'_>,
+    n: usize,
+    edges: Vec<(u32, u32)>,
+    witness_limit: usize,
+    timecap_s: f64,
+    report_every: usize,
+) -> PyResult<(u64, usize, usize, u64, Vec<(usize, u64, u64, u64, usize, u64, u32)>)> {
+    Ok(py.allow_threads(move || {
+        let mut adj: Vec<HashMap<usize, u32>> = vec![HashMap::new(); n];
+        for (a, b) in &edges {
+            adj[*a as usize].insert(*b as usize, 1);
+            adj[*b as usize].insert(*a as usize, 1);
+        }
+        let mut edges_remaining: u64 = edges.len() as u64;
+        let mut live_nodes: usize = adj.iter().filter(|a| !a.is_empty()).count();
+        let t_init = Instant::now();
+        // Lazy init: seed with cheap DEGREE; the pop-time edge-difference
+        // recompute (below) corrects the order. Avoids an O(n*deg^2) upfront
+        // pass that dominated on the dense region.
+        let mut pq: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::new();
+        for v in 0..n {
+            if !adj[v].is_empty() {
+                pq.push(Reverse((adj[v].len() as i64, v)));
+            }
+        }
+        let pq_init_ms = t_init.elapsed().as_millis() as u64;
+        let mut contracted = vec![false; n];
+        let mut shortcuts: u64 = 0;
+        let mut window_sc: u64 = 0;
+        let mut max_sc_w: u32 = 0;
+        let mut order = 0usize;
+        let mut maxdeg = adj.iter().map(|a| a.len()).max().unwrap_or(0);
+        let mut trend: Vec<(usize, u64, u64, u64, usize, u64, u32)> = Vec::new();
+        let re = report_every.max(1);
+        let start = Instant::now();
+        while let Some(Reverse((ed, v))) = pq.pop() {
+            if contracted[v] {
+                continue;
+            }
+            if start.elapsed().as_secs_f64() > timecap_s {
+                break;
+            }
+            let cur = cch_edge_diff(&adj, v, witness_limit);
+            if cur > ed {
+                pq.push(Reverse((cur, v)));
+                continue;
+            }
+            let nb: Vec<(usize, u32)> = adj[v].iter().map(|(&k, &w)| (k, w)).collect();
+            for i in 0..nb.len() {
+                for j in (i + 1)..nb.len() {
+                    let (u, w) = (nb[i].0, nb[j].0);
+                    let need = nb[i].1 + nb[j].1;
+                    if !cch_witness(&adj, u, w, v, need, witness_limit) {
+                        let cw = adj[u].get(&w).copied().unwrap_or(u32::MAX);
+                        if cw == u32::MAX {
+                            edges_remaining += 1; // a genuinely new shortcut edge
+                        }
+                        if cw > need {
+                            adj[u].insert(w, need);
+                            adj[w].insert(u, need);
+                        }
+                        shortcuts += 1;
+                        window_sc += 1;
+                        if need > max_sc_w {
+                            max_sc_w = need;
+                        }
+                    }
+                }
+            }
+            edges_remaining -= nb.len() as u64; // v's incident edges leave the live graph
+            for (u, _) in &nb {
+                adj[*u].remove(&v);
+            }
+            adj[v].clear();
+            contracted[v] = true;
+            live_nodes -= 1;
+            order += 1;
+            let d = nb.iter().map(|(u, _)| adj[*u].len()).max().unwrap_or(0);
+            if d > maxdeg {
+                maxdeg = d;
+            }
+            if order % re == 0 {
+                let max_rem = adj.iter().map(|a| a.len()).max().unwrap_or(0);
+                let mean_rem_x100 = if live_nodes > 0 {
+                    (edges_remaining * 2 * 100) / live_nodes as u64
+                } else {
+                    0
+                };
+                trend.push((
+                    order,
+                    shortcuts,
+                    window_sc,
+                    edges_remaining,
+                    max_rem,
+                    mean_rem_x100,
+                    max_sc_w,
+                ));
+                window_sc = 0;
+            }
+        }
+        (shortcuts, maxdeg, order, pq_init_ms, trend)
+    }))
+}
+
 #[pymodule]
 fn edgis_route(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(graph_search_range, m)?)?;
@@ -1577,6 +2305,10 @@ fn edgis_route(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(csr_search, m)?)?;
     m.add_function(wrap_pyfunction!(csr_search_mmap, m)?)?;
     m.add_function(wrap_pyfunction!(ondemand_search, m)?)?;
+    m.add_function(wrap_pyfunction!(backward_min_jumps, m)?)?;
+    m.add_function(wrap_pyfunction!(backward_fuel_field, m)?)?;
+    m.add_function(wrap_pyfunction!(boundary_mask, m)?)?;
+    m.add_function(wrap_pyfunction!(cch_contract, m)?)?;
     m.add_function(wrap_pyfunction!(debug_within, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
