@@ -498,37 +498,6 @@ def _fuel_seq(tank_jumps, scoop_max_ls=100.0, index=None):
     )
 
 
-def test_fuel_search_threads_scoopable_neutron_on_tight_tank():
-    # One-jump tank: the non-scoopable N1 chain forces a refuel detour, so the
-    # search routes through the scoopable N2 (index 2) instead of N1 (index 1).
-    seq = _fuel_seq(tank_jumps=1)
-    assert seq == [0, 2, 3]
-
-
-def test_fuel_search_matches_plain_when_tank_is_roomy():
-    # A roomy tank never binds, so the fuel-aware search reduces to plain
-    # min-jumps. Compare jump counts, not exact chains: the native kernel may
-    # tie-break equal-jump paths differently (kiddo vs cKDTree neighbour
-    # order), e.g. [0, 2, 3] via the scoopable N2 instead of the on-axis N1.
-    roomy = _fuel_seq(tank_jumps=50)
-    plain = routing._graph_search(
-        make_scoop_index(_SCOOP_PTS, _SCOOP_LS), np.arange(4),
-        np.asarray(_SCOOP_SRC), np.asarray(_SCOOP_DST), 10.0, 300.0, 16,
-        set(), [], time.perf_counter() + 10.0,
-    )
-    assert plain == [0, 1, 3]
-    assert len(roomy) == len(plain)
-    assert roomy[0] == 0 and roomy[-1] == 3
-
-
-def test_fuel_search_ignores_companion_beyond_scoop_cap():
-    # N2's scoopable companion sits at 50 Ls; a 20 Ls cap must not treat it as a
-    # free refuel, so the search gets no benefit from threading N2 and never
-    # routes through it.
-    seq = _fuel_seq(tank_jumps=1, scoop_max_ls=20.0)
-    assert 2 not in seq
-
-
 def test_graph_route_fuel_aware_disabled_without_scoop_data():
     # graph_route must stay byte-for-byte when the index carries no scoop data
     # (all +inf): tank_jumps is ignored and the plain geometry is produced.

@@ -1346,7 +1346,7 @@ fn get_ondemand_index(coords: &PyReadonlyArray2<'_, f64>) -> std::sync::Arc<OnDe
 /// mirrors the B1 model (scoopable landing resets r, a dry hop at r>=tank costs
 /// 3 with the +2 divert folded in). Density heuristic optional.
 #[pyfunction]
-#[pyo3(signature = (coords, srcs, dsts, jump_range, boost_mult, time_budget_s, neighbor_cap, allowed=None, scoop=None, tank_jumps=0, grid=None, gdims=None, gorigin=None, gcell=0.0, hfield=None, gap_k=0, boundary=None, is_neutron=None, ffield=None))]
+#[pyo3(signature = (coords, srcs, dsts, jump_range, boost_mult, time_budget_s, neighbor_cap, allowed=None, scoop=None, tank_jumps=0, grid=None, gdims=None, gorigin=None, gcell=0.0, hfield=None, gap_k=0, boundary=None, is_neutron=None, ffield=None, forbid_dry=false))]
 #[allow(clippy::too_many_arguments)]
 fn ondemand_search<'py>(
     py: Python<'py>,
@@ -1386,6 +1386,9 @@ fn ondemand_search<'py>(
     // Fuel-aware cost-to-go field (size n*(tank_jumps+1), from backward_fuel_field):
     // EXACT per-(node,r) heuristic -> optimal A* with no weight. Beats hfield.
     ffield: Option<PyReadonlyArray1<'py, i32>>,
+    // Hard fuel constraint (lever B): forbid empty-tank dry jumps, every jump cost 1
+    // = pure jump-minimization. Pair with an ffield/field built with the same flag.
+    forbid_dry: bool,
 ) -> PyResult<(Option<Vec<usize>>, f64, u64)> {
     let allowed_o: Option<Vec<u8>> = match &allowed {
         Some(a) => Some(a.as_slice()?.to_vec()),
@@ -1452,6 +1455,7 @@ fn ondemand_search<'py>(
             bound_o.as_deref(),
             neut_o.as_deref(),
             ffield_o.as_deref(),
+            forbid_dry,
         )
     }))
 }
@@ -1477,6 +1481,10 @@ fn ondemand_core(
     // present it is the EXACT fuel cost-to-go per (node, r) -> A* stays optimal with
     // no weight. Takes precedence over hfield. slots must match (tank_jumps+1).
     ffield: Option<&[i32]>,
+    // Hard fuel constraint (lever B): forbid empty-tank "dry" jumps, cost every jump
+    // 1 -> pure jump-minimization with fuel feasibility. Pair with an ffield built
+    // with the same flag so the heuristic stays exact. Default false = soft (dry=3).
+    forbid_dry: bool,
 ) -> (Option<Vec<usize>>, f64, u64) {
     let coords = &idx.coords;
     let tree = &idx.tree;
@@ -1627,6 +1635,15 @@ fn ondemand_core(
             let (step, nr) = if fuel {
                 let sc = scoop.map(|s| s[v] != 0).unwrap_or(false);
                 if r >= t {
+                    // Tank empty. Soft model: a "dry" jump at cost 3. HARD model
+                    // (forbid_dry, lever B): a jump with no fuel is physically
+                    // impossible -> emit NO edge, so the only way on is to have
+                    // reached a scoopable node first. Makes the objective pure
+                    // jump-count (every emitted jump costs 1) with fuel as a hard
+                    // feasibility constraint, matching spansh.
+                    if forbid_dry {
+                        continue;
+                    }
                     (3.0, if sc { 0 } else { 1 })
                 } else {
                     (1.0, if sc { 0 } else { r + 1 })
@@ -2010,7 +2027,7 @@ fn backward_min_jumps<'py>(
 /// query (within J of v, or neutrons within boost of v). -1 = unreachable. Ship-
 /// parameterized by tank_jumps + scoop + J; ~(tank+1)x the no-fuel build, cacheable.
 #[pyfunction]
-#[pyo3(signature = (coords, goals, jump_range, boost_mult, scoop, tank_jumps, is_neutron=None, allowed=None))]
+#[pyo3(signature = (coords, goals, jump_range, boost_mult, scoop, tank_jumps, is_neutron=None, allowed=None, forbid_dry=false))]
 #[allow(clippy::too_many_arguments)]
 fn backward_fuel_field<'py>(
     py: Python<'py>,
@@ -2022,6 +2039,9 @@ fn backward_fuel_field<'py>(
     tank_jumps: usize,
     is_neutron: Option<PyReadonlyArray1<'py, u8>>,
     allowed: Option<PyReadonlyArray1<'py, u8>>,
+    // Hard fuel constraint (lever B): forbid dry hops so the field is the EXACT
+    // min-JUMPS cost-to-go (every jump 1, fuel a hard feasibility constraint).
+    forbid_dry: bool,
 ) -> PyResult<Vec<i32>> {
     let scoop_o: Vec<u8> = scoop.as_slice()?.to_vec();
     let neut_o: Option<Vec<u8>> = match &is_neutron {
@@ -2106,14 +2126,17 @@ fn backward_fuel_field<'py>(
                 };
                 if v_scoop {
                     // rv == 0: reachable from ANY fuel state r (cost 1, or 3 if dry).
-                    for r in 0..=t {
+                    // HARD model (forbid_dry): drop the r == t dry predecessor entirely.
+                    let rmax = if forbid_dry { t } else { t + 1 }; // 0..t  vs  0..=t
+                    for r in 0..rmax {
                         relax(r, if r < t { 1 } else { 3 });
                     }
                 } else {
                     // rv in 1..=t: from (u, rv-1) with a normal cost-1 jump.
                     relax(rv - 1, 1);
-                    // rv == 1 is ALSO the dry landing from a full tank (u, t), cost 3.
-                    if rv == 1 {
+                    // rv == 1 is ALSO the dry landing from a full tank (u, t), cost 3 --
+                    // only in the soft model; the hard model forbids it.
+                    if rv == 1 && !forbid_dry {
                         relax(t, 3);
                     }
                 }
@@ -2122,6 +2145,7 @@ fn backward_fuel_field<'py>(
         dist
     }))
 }
+
 
 // --- CCH feasibility probe: contract a region, measure shortcut blow-up. ---
 use std::collections::HashMap;

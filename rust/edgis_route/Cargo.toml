@@ -1,6 +1,6 @@
 [package]
 name = "edgis_route"
-version = "0.5.8"
+version = "0.7.1"
 edition = "2021"
 description = "Native fuel-aware neutron A* kernel (B1 + B2) for the EDGIS route plotter"
 
