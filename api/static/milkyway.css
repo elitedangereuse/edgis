@@ -264,6 +264,13 @@ a:hover {
 
 @keyframes drift{from{transform:translate3d(0,0,0)}to{transform:translate3d(-400px,-200px,0)}}
 .glass{background:rgba(255,255,255,0.03);backdrop-filter: blur(6px);border:1px solid rgba(255,255,255,0.10);}
+/* The tools dropdown overflows the top panel down over the results panel below.
+   Both panels are .glass, and backdrop-filter makes each its OWN stacking context,
+   so the dropdown is trapped inside #queryPanel and (whatever its z-index) paints
+   under the later-in-DOM #result. Lift the top panel above the results panel so the
+   open menu can overlay it. */
+#queryPanel{position:relative;z-index:2;}
+#result{position:relative;z-index:1;}
 .mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, "Roboto Mono", monospace}
 
 .quote {
