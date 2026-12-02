@@ -167,6 +167,11 @@
                 </button>
               </div>
             </form>
+          </div>
+        </section>
+
+        <section id="panel-advanced" class="tool-panel mt-6 hidden" role="tabpanel" aria-labelledby="toolMenuToggle" aria-hidden="true">
+          <div class="flex flex-col gap-6">
             <form id="neighborsForm" class="flex flex-col gap-2" style="margin-top:10px">
               <label for="neighborsInput" class="text-sm font-semibold flex items-center gap-2">
                 <svg width="16" height="16" version="1.1" viewBox="0 0 6.6237 6.6237" xmlns="http://www.w3.org/2000/svg" style="color: #1294d6;" fill="currentColor" >
@@ -199,11 +204,6 @@
                 </button>
               </div>
             </form>
-          </div>
-        </section>
-
-        <section id="panel-advanced" class="tool-panel mt-6 hidden" role="tabpanel" aria-labelledby="toolMenuToggle" aria-hidden="true">
-          <div class="flex flex-col gap-6">
             <div class="flex flex-col gap-2">
               <label for="bodiesInput" class="text-sm font-semibold flex items-center gap-2">
                 <svg width="16" height="16" version="1.1" viewBox="0 0 24.77 24.77" xmlns="http://www.w3.org/2000/svg" style="display: inline;">
@@ -934,6 +934,18 @@
 
        // --- Update count and map link ---
        const countEl = document.getElementById('resultCount');
+       // #173: a system lookup that finds nothing 404s with {error:"System not
+       // found"}; show a clear message instead of rendering a raw "error".
+       if (kind === 'system-lookup' && json && !Array.isArray(json) && json.error) {
+         countEl.textContent = 'System unknown to EDGIS';
+         if (resultTable) resultTable.style.display = 'none';
+         if (systemCard) systemCard.hidden = true;
+         updateSystemNameCopyState('');
+         resetBodiesEmbed();
+         resultsPending = false;
+         syncSharedResults();
+         return;
+       }
        const countText = typeof options.countText === 'string' ? options.countText : null;
        let count = null;
        if (Array.isArray(json)) {
@@ -1085,7 +1097,9 @@
        }catch(err){
          const kind = kindHint ?? detectResultKind(path);
          showResult(path, {error: String(err.message)}, kind);
-         setStatus('Error');
+         // #173: a not-found lookup is a normal "unknown system" answer, not an
+         // app error -- showResult prints the friendly line; keep the status quiet.
+         setStatus(kind === 'system-lookup' ? '' : 'Error');
        } finally {
          endApiRequest();
        }

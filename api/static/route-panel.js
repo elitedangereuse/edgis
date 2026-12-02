@@ -117,7 +117,7 @@ function renderShipLibrary() {
     const d = parseLoadout(s.loadout) || {};
     const type = shipTypeName(d.Ship);
     const sub = [type, s.range ? `${fmt(s.range, 1)} LY` : ""].filter(Boolean).join(" · ");
-    const tip = i === active ? "Active ship: click to plot without it" : "Use this ship";
+    const tip = i === active ? "Active ship: click to deselect" : "Use this ship";
     return `<li class="ship-row ${i === active ? "active" : ""}">`
       + `<button type="button" class="ship-pick" data-i="${i}" title="${tip}" aria-pressed="${i === active}">`
       + `<span class="ship-row__name">${escapeHtml(shipDisplayName(s))}</span><span class="ship-row__sub">${escapeHtml(sub)}</span></button>`
@@ -359,7 +359,7 @@ function renderShipCard() {
   ].filter(Boolean);
   el.innerHTML = head
     + `<dl class="ship-specs">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`
-    + `<button type="button" class="linkbtn" id="deselectShip">Plot without a ship</button>`;
+    + `<button type="button" class="linkbtn" id="deselectShip">Clear ship</button>`;
 }
 // The Ship & options section is collapsed by default, so its summary is the
 // only always-visible signal: say which ship plots, or that none does.
@@ -400,7 +400,7 @@ function renderShips() {
   $("rangeNote").hidden = !shipRange;
   $("range").classList.toggle("has-note", shipRange);
   $("range").title = shipRange
-    ? "Your ship's full-tank range (cargo included). Change Cargo, or plot without a ship to set it by hand."
+    ? "Your ship's full-tank range (cargo included). Change Cargo to adjust it."
     : "";
 }
 
@@ -471,6 +471,21 @@ async function addShip(loadout) {
   applyShipInfo(loadout, r.info);
   renderShips(); updateCompareButton();
   return "";
+}
+// #170: load a proven demo ship (first PTN build) so a user with no SLEF/login can test.
+async function loadDemoShip(btn) {
+  if (btn) btn.disabled = true;
+  $("out").innerHTML = `<div class="msg">Loading a demo ship…</div>`;
+  try {
+    const r = await fetch("/static/assets/ptn_builds.json");
+    const b = ((await r.json()).builds || [])[0];
+    if (!b || !b.slef) throw new Error("no demo build");
+    const err = await addShip(JSON.stringify(b.slef));
+    if (err) { $("out").innerHTML = `<div class="msg warn">Couldn't load the demo ship: ${escapeHtml(err)}</div>`; return; }
+    plot();  // addShip made it the active ship, so this plots fuel-aware
+  } catch (e) {
+    $("out").innerHTML = `<div class="msg warn">Couldn't load the demo ship. Paste a SLEF or log in instead.</div>`;
+  }
 }
 function switchShip(i) {
   setActiveShip(i);
@@ -734,6 +749,8 @@ function sysName(name) {
 const systemMapIconSvg = `<svg width="15" height="15" version="1.1" viewBox="0 0 24.77 24.77" xmlns="http://www.w3.org/2000/svg"><path d="m18.976 12.385a6.5907 6.5907 0 0 1-6.5907 6.5907 6.5907 6.5907 0 0 1-6.5907-6.5907 6.5907 6.5907 0 0 1 6.5907-6.5907 6.5907 6.5907 0 0 1 6.5907 6.5907zm5.2941 0a11.885 11.885 0 0 1-11.885 11.885 11.885 11.885 0 0 1-11.885-11.885 11.885 11.885 0 0 1 11.885-11.885 11.885 11.885 0 0 1 11.885 11.885z" fill="none" stroke="currentColor" style="paint-order:stroke markers fill"></path><path d="m14.495 12.305a1.898 1.898 0 0 1-1.898 1.898 1.898 1.898 0 0 1-1.898-1.898 1.898 1.898 0 0 1 1.898-1.898 1.898 1.898 0 0 1 1.898 1.898zm-10.089 6.7178a1.898 1.898 0 0 1-1.898 1.898 1.898 1.898 0 0 1-1.898-1.898 1.898 1.898 0 0 1 1.898-1.898 1.898 1.898 0 0 1 1.898 1.898zm11.794-0.30414a1.898 1.898 0 0 1-1.898 1.898 1.898 1.898 0 0 1-1.898-1.898 1.898 1.898 0 0 1 1.898-1.898 1.898 1.898 0 0 1 1.898 1.898zm-0.25378-12.724a1.898 1.898 0 0 1-1.898 1.898 1.898 1.898 0 0 1-1.898-1.898 1.898 1.898 0 0 1 1.898-1.898 1.898 1.898 0 0 1 1.898 1.898zm7.9976-0.53351a1.898 1.898 0 0 1-1.898 1.898 1.898 1.898 0 0 1-1.898-1.898 1.898 1.898 0 0 1 1.898-1.898 1.898 1.898 0 0 1 1.898 1.898z" fill="currentColor" style="paint-order:stroke markers fill"></path></svg>`;
 const galaxyMapIconSvg = `<svg width="15" height="15" version="1.1" viewBox="0 0 6.6237 6.6237" xmlns="http://www.w3.org/2000/svg"><defs><clipPath id="clipPathGalaxyIcon"><path class="powerclip" d="m21.17 19.375h33.981v32.301h-33.981zm20.445 16.684a2.8145 2.8145 0 0 0-2.8145-2.8145 2.8145 2.8145 0 0 0-2.8145 2.8145 2.8145 2.8145 0 0 0 2.8145 2.8145 2.8145 2.8145 0 0 0 2.8145-2.8145z"/></clipPath></defs><path transform="matrix(.26458 0 0 .26458 -6.7848 -6.0877)" d="m38.926 34.569c0.8963 1.4788-2.3745 1.5434-2.5256 3.9958-0.11266 1.7681 0.50361 3.8201 2.3294 5.2908 1.8258 1.4707 8.1248 1.9127 8.1248 1.9127s-4.6011 1.0671-6.5214 0.8882c-1.9203-0.17895-3.6192-0.95569-5.1091-2.1638-1.4899-1.2081-2.6726-3.2119-2.9177-5.0384-0.24511-1.8265 0.16728-3.606 1.4423-4.6802 1.4115-1.2279 4.2811-1.6839 5.1774-0.20507zm0.74206 0.61547c-1.7189 0.18893-0.39785-2.804-2.5577-3.9753-1.5556-0.84792-3.6761-1.1547-5.7796-0.11955-2.1036 1.0351-5.1612 6.5599-5.1612 6.5599s0.97313-4.6219 1.9453-6.2876c0.97222-1.6656 2.3931-2.8784 4.1169-3.7197 1.7238-0.84134 4.0394-1.0685 5.7989-0.52035 1.7595 0.54816 3.199 1.6726 3.6352 3.2818 0.51799 1.7978-0.27898 4.5919-1.9978 4.7808zm-0.51038 0.87536c1.0091-1.4043 2.3507 1.5794 4.666 0.75702 1.6708-0.58947 3.3169-1.9608 3.9542-4.217s-1.4254-8.2243-1.4254-8.2243 2.7854 3.8145 3.3736 5.6513 0.53956 3.7041 0.01221 5.5484c-0.52735 1.8443-1.9071 3.7178-3.4913 4.6593s-3.3829 1.2597-4.871 0.50789c-1.683-0.81718-3.2273-3.2784-2.2183-4.6826z" clip-path="url(#clipPathGalaxyIcon)" fill="currentColor"/></svg>`;
 const neighborsIconSvg = `<svg width="15" height="15" viewBox="0 0 39.902 39.902" xmlns="http://www.w3.org/2000/svg"><path d="m14.241 24.519 4.7463-5.6206-4.7463-5.6206 5.6206 4.7463 5.6206-4.7463-4.7463 5.6206 4.7463 5.6206-5.6206-4.7463zm-9.6642 2.7315-0.56969-2.653-2.653-0.56969 2.653-0.56969 0.56969-2.653 0.56969 2.653 2.653 0.56969-2.653 0.56969zm30.748-16.245-0.56969-2.653-2.653-0.56969 2.653-0.56969 0.56969-2.653 0.56969 2.653 2.653 0.56969-2.653 0.56969zm-2.4608 24.336-0.78092-3.6366-3.6366-0.78092 3.6366-0.78092 0.78092-3.6366 0.78092 3.6366 3.6366 0.78092-3.6366 0.78092zm-13.002-2.7759-2.416-11.251-11.251-2.416 11.251-2.416 2.416-11.251 2.416 11.251 11.251 2.416-11.251 2.416z" fill="currentColor" stroke-linecap="round" stroke-width=".25125"/></svg>`;
+// #171: magnifier = look up this system (its system card + bodies) in the lookup tool.
+const lookupIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" fill="currentColor" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>`;
 // Journey endpoints marked in the star column, with the SAME icons as the From
 // and To input-field labels (wall-with-arrow glyphs), so the table ties back to
 // the fields visually: departure on the source row (its star cell is otherwise
@@ -753,6 +770,7 @@ function actsCell(name, x, y, z) {
   const hasCoords = [x, y, z].every(v => typeof v === "number");
   const n = name ? escapeHtml(name) : "";
   return `<td class="acts">` +
+    (n ? `<button class="act-btn" data-act="lookup" data-name="${n}" title="Look up this system (details + bodies)">${lookupIconSvg}</button>` : "") +
     (n ? `<button class="act-btn" data-act="sysmap" data-name="${n}" title="View system map">${systemMapIconSvg}</button>` : "") +
     (hasCoords ? `<button class="act-btn" data-act="galmap" data-x="${x}" data-y="${y}" data-z="${z}" title="Open galaxy map">${galaxyMapIconSvg}</button>` +
                  `<button class="act-btn" data-act="neighbors" data-x="${x}" data-y="${y}" data-z="${z}" title="Search neighbors within 20 LY">${neighborsIconSvg}</button>` : "") +
@@ -1195,6 +1213,15 @@ async function importCurrentShip() {
       $("shipInfo").innerHTML = `<span class="bad">${escapeHtml(CAPI_ERRORS[d.error] || CAPI_ERRORS.profile_unavailable)}</span>`;
       return;
     }
+    // #175: import the live cargo tonnage from Frontier (newest journal Cargo
+    // event) so the range reflects the ship's current mass. null when no Cargo
+    // event is in range -- leave the field as-is then. Set it BEFORE addShip so
+    // the ship summary (and its auto-filled range) already accounts for it.
+    const cargo = d.ship.cargo;
+    if (cargo != null && Number.isFinite(Number(cargo))) {
+      $("cargo").value = String(Math.max(0, Math.round(Number(cargo))));
+      localStorage.setItem(CARGO_LS, String(cargoTons()));
+    }
     const err = await addShip(JSON.stringify(loadout));
     $("shipInfo").innerHTML = err ? `<span class="bad">${escapeHtml(err)}</span>` : "";
   } finally {
@@ -1391,7 +1418,7 @@ function doneBox(sys) {
 
 // The departure system as row #0 (like spansh): jumped from source is 0, "left"
 // is the straight-line distance to the destination.
-function sourceRow(r, hasFuel) {
+function sourceRow(r, hasFuel, tankMax) {
   const sc = r.source_coords || {};
   const left = fmt(r.straight_line_ly, 0);
   const nums = `<td class="num">0</td><td class="num">${left}</td>`;
@@ -1400,7 +1427,7 @@ function sourceRow(r, hasFuel) {
   const start = j0 && j0.fuel_in_tank != null
     ? j0.fuel_in_tank + (j0.fuel_used || 0) : null;
   const fuel = hasFuel
-    ? `<td class="num">${start != null ? fmt(start, 1) : ""}</td>` : "";
+    ? `<td class="num fuelcell">${start != null ? `${fmt(start, 1)}${fuelTank(start, tankMax)}` : ""}</td>` : "";
   return `<tr class="src-row${doneSet.has(r.source) ? " done" : ""}">
       ${doneBox(r.source)}
       <td class="num">0</td>
@@ -1461,7 +1488,7 @@ function renderRoute(r) {
     ${actsCell(j.system ?? (last ? r.destination : null), j.x, j.y, j.z)}
   </tr>`;
   }).join("");
-  rows = sourceRow(r, hasFuel) + rows;
+  rows = sourceRow(r, hasFuel, tankMax) + rows;
   $("out").innerHTML = `
     <div class="statgrid">
       <div class="statrow" data-cmp>${statCells({
@@ -1674,6 +1701,13 @@ async function plot(isRetry = false) {
   const companionLs = companionMaxLs();
   // Fuel-aware plotting (POST with the loadout) kicks in once a ship is imported.
   const loadout = shipInfo ? activeLoadout() : "";
+  // #170: no SLEFless plotting. A route needs a ship -- prompt to log in (auto-import
+  // the in-game ship) or paste a SLEF, and offer a proven demo ship for a quick test.
+  if (!loadout) {
+    $("out").innerHTML = `<div class="msg warn">Plotting needs a ship. <b>Log in</b> to import your in-game ship, or paste a <b>SLEF</b> (EDSY export) in “Ship &amp; options” above.<div class="demo-row" style="margin-top:8px">Just testing? <button type="button" class="linkbtn" id="demoShip">Try a demo ship</button></div></div>`;
+    $("go").disabled = false; setBusy(false);
+    return;
+  }
   lastQuery = { from, to, range, supercharge, companionLs, inject: injectMult(),
     cargo: cargoTons(), scoop: scoopMaxLs(), loadout };
   plotSeq++;  // comparisons started from now on belong to this plot
@@ -1692,11 +1726,6 @@ async function plot(isRetry = false) {
           scoop_max_ls: scoopMaxLs(),
         }),
       });
-    } else {
-      let url = `/route?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&range=${encodeURIComponent(range)}&supercharge=${encodeURIComponent(supercharge)}`;
-      if (companionLs > 0) url += `&companion_max_ls=${encodeURIComponent(companionLs)}`;
-      if (injectMult() > 1) url += `&inject_mult=${encodeURIComponent(injectMult())}`;
-      res = await fetch(url, { headers: headers(), credentials: "include" });
     }
     if (res.status === 403) {
       const d = (await res.json()).detail || {};
@@ -1721,7 +1750,7 @@ async function plot(isRetry = false) {
       }
       const pos = Number(d.position) || 0;
       let left = Math.max(3, Number(d.retry_after) || 10);
-      const render = () => { $("out").innerHTML = `<div class="msg warn">⏳ <b>Heavy load right now.</b> You're in the plotting queue${pos ? ` (about ${pos} ahead of you)` : ""}. Retrying in ${left}s… <button type="button" class="linkbtn" id="qCancel">cancel</button></div>`; };
+      const render = () => { $("out").innerHTML = `<div class="msg warn"><img src="/static/edgislogo.svg" alt="" class="q-logo" /> <b>Heavy load right now.</b> You're in the plotting queue${pos ? ` (about ${pos} ahead of you)` : ""}. Retrying in ${left}s… <button type="button" class="linkbtn" id="qCancel">cancel</button></div>`; };
       render();
       clearQueueRetry();
       _queueTimer = setInterval(() => { if (--left <= 0) { clearQueueRetry(); plot(true); } else render(); }, 1000);
@@ -1744,12 +1773,15 @@ async function plot(isRetry = false) {
 
 // Delegated clicks: per-row copy, row actions, copy-all, export/share/report.
 $("out").addEventListener("click", (e) => {
+  const demo = e.target.closest("#demoShip");   // #170: load a proven demo ship + plot
+  if (demo) { loadDemoShip(demo); return; }
   const cb = e.target.closest("[data-copy]");   // copy button or the system name itself
   if (cb) { copyText(cb.dataset.copy, cb); return; }
   const act = e.target.closest(".act-btn");
   if (act) {
     const d = act.dataset;
-    if (d.act === "sysmap") window.open(`/static/sysmap.html?system=${encodeURIComponent(d.name)}`, "_blank");
+    if (d.act === "lookup") window.open(`/?lookup=${encodeURIComponent(d.name)}`, "_blank");
+    else if (d.act === "sysmap") window.open(`/static/sysmap.html?system=${encodeURIComponent(d.name)}`, "_blank");
     else if (d.act === "galmap") window.open(`/static/galaxymap.html?x=${d.x}&y=${d.y}&z=${d.z}&radius=20`, "_blank");
     else if (d.act === "neighbors") window.open(`/?neighbors=${d.x},${d.y},${d.z},20`, "_blank");
     return;
@@ -1826,7 +1858,7 @@ $("importCurrentShip").addEventListener("click", importCurrentShip);
 $("pasteShip").addEventListener("click", () => setPasteOpen($("pastePanel").hidden));
 $("cancelPaste").addEventListener("click", () => setPasteOpen(false));
 $("clearAllShips").addEventListener("click", clearAllShips);
-// The card's "Plot without a ship" (rendered dynamically).
+// The card's "Clear ship" button (rendered dynamically).
 $("shipCard").addEventListener("click", (ev) => {
   if (ev.target.closest("#deselectShip")) clearShip();
 });

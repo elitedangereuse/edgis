@@ -111,6 +111,8 @@
 #panel-route button#go.warming { opacity:.8; cursor:progress; }
 #panel-route button#go.warming .go-logo { animation:gospin 2.6s linear infinite; transform-origin:47% 38%; }
 @keyframes gospin { to { transform:rotate(-360deg); } }
+/* Heavy-load / plotting-queue message: spin the EDGIS mark instead of an hourglass (#168). */
+#panel-route .q-logo { width:14px; height:14px; vertical-align:-2px; animation:gospin 2.6s linear infinite; transform-origin:47% 38%; }
 /* "New version getting ready" line + bar under the actions while warming up. */
 #panel-route .warm-note { margin-top:.6rem; font-size:.8rem; color:var(--muted); }
 #panel-route .warm-note[hidden] { display:none; }
