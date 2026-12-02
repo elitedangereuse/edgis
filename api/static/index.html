@@ -1649,7 +1649,10 @@
          return;
        }
        const raw = neighborsInput.value.trim();
-       activateTab('lookup');
+       // Show the Explorer tools panel (where the neighbors form + radius live),
+       // not System lookup -- so a ?neighbors= deep link lands on the form the user
+       // can tweak. Matches the other explorer tools (bodies / neutron / predict).
+       activateTab('advanced');
        if (!raw) {
          setStatus('Provide coordinates to search for neighbors');
          return;
