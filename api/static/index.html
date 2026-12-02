@@ -204,7 +204,7 @@
                 </button>
               </div>
             </form>
-            <div class="flex flex-col gap-2">
+            <div class="flex flex-col gap-2" style="margin-top:10px">
               <label for="bodiesInput" class="text-sm font-semibold flex items-center gap-2">
                 <svg width="16" height="16" version="1.1" viewBox="0 0 24.77 24.77" xmlns="http://www.w3.org/2000/svg" style="display: inline;">
                   <path d="m18.976 12.385a6.5907 6.5907 0 0 1-6.5907 6.5907 6.5907 6.5907 0 0 1-6.5907-6.5907 6.5907 6.5907 0 0 1 6.5907-6.5907 6.5907 6.5907 0 0 1 6.5907 6.5907zm5.2941 0a11.885 11.885 0 0 1-11.885 11.885 11.885 11.885 0 0 1-11.885-11.885 11.885 11.885 0 0 1 11.885-11.885 11.885 11.885 0 0 1 11.885 11.885z" fill="none" stroke="#1294d6" style="paint-order:stroke markers fill"></path>
@@ -425,6 +425,7 @@
                   <path fill-rule="evenodd" d="M4 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1h1v1a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h1v1z"/>
                 </svg>
               </button>
+              <span id="systemEstimatedPill" class="system-card__est-pill" hidden></span>
             </h3>
           </div>
           <div class="system-card__meta">
@@ -783,6 +784,7 @@
      let resultsOwner = 'lookup';  // the start page's quote belongs to lookup
      let resultsPending = false;   // claimed, but this tool's result not in yet
      const systemCard = document.getElementById('systemLookupCard');
+     const systemEstimatedPill = document.getElementById('systemEstimatedPill');
      const systemNameDisplay = document.getElementById('systemNameDisplay');
      const systemNameDisplayText = systemNameDisplay?.querySelector('.system-card__title-text') ?? systemNameDisplay;
      const systemMainstarEl = document.getElementById('systemMainstar');
@@ -940,6 +942,7 @@
          countEl.textContent = 'System unknown to EDGIS';
          if (resultTable) resultTable.style.display = 'none';
          if (systemCard) systemCard.hidden = true;
+         setSystemEstimatedPill(null);
          updateSystemNameCopyState('');
          resetBodiesEmbed();
          resultsPending = false;
@@ -1096,6 +1099,25 @@
          setStatus('OK, response received');
        }catch(err){
          const kind = kindHint ?? detectResultKind(path);
+         // #173: an unknown system lookup is not a dead end -- run the prediction
+         // mechanism (procedural name -> estimated coords, or a typed x,y,z) and show
+         // the card with an "estimated"/"coordinates" pill. Only fall back to the
+         // "unknown" message when prediction finds nothing either.
+         if (kind === 'system-lookup') {
+           const q = new URLSearchParams(path.split('?')[1] || '').get('q');
+           const est = await resolveSystemPosition(q);
+           // predicted / coords only: a known system would have been found by /coords.
+           // Route it through the normal lookup render -- the card + pill + action
+           // buttons all key off the resolve kind, and no bodies auto-load.
+           if (est && (est.kind === 'predicted' || est.kind === 'coords')) {
+             const countText = est.kind === 'coords'
+               ? 'Coordinates (not a known EDGIS system).'
+               : 'Estimated location (not in EDGIS).';
+             showResult(path, est, 'system-lookup', { countText });
+             setStatus('');
+             return;
+           }
+         }
          showResult(path, {error: String(err.message)}, kind);
          // #173: a not-found lookup is a normal "unknown system" answer, not an
          // app error -- showResult prints the friendly line; keep the status quiet.
@@ -1347,14 +1369,10 @@
        }
      }
 
-     // Deep link: /?neighbors=x,y,z,r (or a system name) pre-fills and runs
-     // the neighbors search; used by the plotter's per-row neighbors button.
-     const neighborsParam = new URLSearchParams(globalThis.location.search).get('neighbors');
-     if (neighborsParam && neighborsInput) {
-       neighborsInput.value = neighborsParam;
-       activateTab('lookup');
-       submitNeighbors();
-     }
+     // Deep link: /?neighbors=x,y,z,r (or a system name) pre-fills and runs the
+     // neighbors search. Handled by restoreSearchFromPermalink() below, which runs
+     // after every definition exists -- doing it here (before the autocomplete
+     // helpers initialize) threw a TDZ error and dropped the page to the home view.
 
      if (toolMenuToggle) {
        toolMenuToggle.addEventListener('click', () => {
@@ -1660,23 +1678,20 @@
          return;
        }
        setStatus(`Resolving coordinates for ${name}`);
-       try {
-         const base = globalThis.location.origin;
-         const res = await fetch(`${base}/coords?q=${encodeURIComponent(name)}`);
-         const payload = await res.json();
-         if (!res.ok || !payload?.coords) {
-           throw new Error(payload?.error || 'Unable to resolve system coordinates');
-         }
-         const { x, y, z } = payload.coords;
-         if ([x, y, z].some(val => !Number.isFinite(val))) {
-           throw new Error('System coordinates are incomplete');
-         }
-         const radius = payload.radius ?? '20';
-         await startNeighborsSearch({ x, y, z, radius });
-       } catch (err) {
-         // Only if the user is still in the tool that asked.
-         if (activeTool === resultsOwner) setStatus(`Unable to search neighbors: ${err.message}`);
+       // Shared resolver: a known system, or an EDTS-estimated position for one we
+       // don't have -- so neighbors of an unknown / procedural system still work
+       // (previously these failed and the view fell back to the empty home state).
+       const info = await resolveSystemPosition(name);
+       if (!info || !info.coords) {
+         if (activeTool === resultsOwner) setStatus(`Unable to search neighbors: "${name}" isn't a known or recognisable system`);
+         return;
        }
+       const { x, y, z } = info.coords;
+       if ([x, y, z].some(val => !Number.isFinite(val))) {
+         if (activeTool === resultsOwner) setStatus('System coordinates are incomplete');
+         return;
+       }
+       await startNeighborsSearch({ x, y, z, radius: '20' });
      }
 
      function submitNearestNeutron(options = {}) {
@@ -2247,7 +2262,11 @@
 
        const systemName = extractSystemName(target);
        const coords = extractCoords(target);
-       const hasName = applySystemMapState(systemName);
+       // A predicted / coordinate system isn't in our DB, so it has no system map or
+       // bodies. Clearing the system-map name also stops showResult from auto-loading
+       // bodies for it. Galaxy map / neighbors / plot route work from coords.
+       const estimated = target.kind === 'predicted' || target.kind === 'coords';
+       const hasName = applySystemMapState(estimated ? '' : systemName);
        applyPlotRouteState(systemName);
        const hasCoords = applyGalaxyMapState(coords);
        const hasNeighborAction = applyNeighborsActionState(coords);
@@ -2406,6 +2425,10 @@
        }
 
        systemCard.hidden = false;
+       // Estimated-position pill: the unknown-system fallback payload carries the
+       // /route/resolve kind (predicted | coords); a plain DB hit has none.
+       const estKind = (target.kind === 'predicted' || target.kind === 'coords') ? target.kind : null;
+       setSystemEstimatedPill(estKind, target.uncertainty);
        const displayName = systemName || 'Unnamed system';
        setSystemCardField(systemNameDisplayText, displayName);
        updateSystemNameCopyState(displayName);
@@ -2421,6 +2444,44 @@
          setSystemCardField(systemCoordX, '-');
          setSystemCardField(systemCoordY, '-');
          setSystemCardField(systemCoordZ, '-');
+       }
+     }
+
+     // #173: "estimated" (predicted from a procedural name) / "coordinates" (typed
+     // x,y,z) pill on the lookup card. kind is the /route/resolve kind; null hides it.
+     function setSystemEstimatedPill(kind, uncertainty) {
+       if (!systemEstimatedPill) return;
+       if (kind === 'predicted') {
+         const pm = Number.isFinite(uncertainty) && uncertainty > 0 ? ` (±${Math.round(uncertainty)} ly per axis)` : '';
+         systemEstimatedPill.textContent = 'estimated';
+         systemEstimatedPill.title = `Not in EDGIS. Position estimated from the procedural name${pm}. Check it against the in-game galaxy map.`;
+         systemEstimatedPill.hidden = false;
+       } else if (kind === 'coords') {
+         systemEstimatedPill.textContent = 'coordinates';
+         systemEstimatedPill.title = 'Raw galactic coordinates you entered. Not a known EDGIS system.';
+         systemEstimatedPill.hidden = false;
+       } else {
+         systemEstimatedPill.hidden = true;
+         systemEstimatedPill.textContent = '';
+         systemEstimatedPill.removeAttribute('title');
+       }
+     }
+
+     // Resolve a system to a position via the plotter's shared resolver. /route/resolve
+     // echoes typed "x, y, z" (kind coords), returns a known DB system (kind known), or
+     // predicts a procedural name's position via EDTS (kind predicted, with uncertainty).
+     // Null when nothing matches. Reused by the unknown-system lookup fallback AND the
+     // neighbors search so both handle unknown systems the same way the plotter does.
+     async function resolveSystemPosition(value) {
+       const q = (value || '').trim();
+       if (!q) return null;
+       try {
+         const res = await fetch(globalThis.location.origin + '/route/resolve?q=' + encodeURIComponent(q));
+         if (!res.ok) return null;
+         const d = await res.json();
+         return (d && d.coords) ? d : null;  // { kind, name, coords:{x,y,z}, mainstar, id64, uncertainty }
+       } catch (err) {
+         return null;
        }
      }
 
