@@ -1346,7 +1346,7 @@ fn get_ondemand_index(coords: &PyReadonlyArray2<'_, f64>) -> std::sync::Arc<OnDe
 /// mirrors the B1 model (scoopable landing resets r, a dry hop at r>=tank costs
 /// 3 with the +2 divert folded in). Density heuristic optional.
 #[pyfunction]
-#[pyo3(signature = (coords, srcs, dsts, jump_range, boost_mult, time_budget_s, neighbor_cap, allowed=None, scoop=None, tank_jumps=0, grid=None, gdims=None, gorigin=None, gcell=0.0, hfield=None, gap_k=0, boundary=None, is_neutron=None, ffield=None, forbid_dry=false))]
+#[pyo3(signature = (coords, srcs, dsts, jump_range, boost_mult, time_budget_s, neighbor_cap, allowed=None, scoop=None, tank_jumps=0, grid=None, gdims=None, gorigin=None, gcell=0.0, hfield=None, gap_k=0, boundary=None, is_neutron=None, ffield=None, forbid_dry=false, reach_by_r=None))]
 #[allow(clippy::too_many_arguments)]
 fn ondemand_search<'py>(
     py: Python<'py>,
@@ -1389,6 +1389,16 @@ fn ondemand_search<'py>(
     // Hard fuel constraint (lever B): forbid empty-tank dry jumps, every jump cost 1
     // = pure jump-minimization. Pair with an ffield/field built with the same flag.
     forbid_dry: bool,
+    // EXPANDING REACH (fuel-dependent jump range): per fuel-resource plain reach,
+    // reach_by_r[r] = jump range after r jumps burned since the last scoop (r=0 full
+    // tank, heaviest/shortest; r->tank empty, lightest/longest). Neutron reach =
+    // boost_mult * reach_by_r[r]. None = the old fixed scalar `jump_range` everywhere.
+    // The hfield/geom floor MUST be built with the light-tank (max) reach to stay an
+    // admissible lower bound once reach can expand. Reconstructed 2026-12-03: the
+    // original on-demand threading was an uncommitted working-tree change lost to a
+    // blanket git checkout; re-derived from the committed fuel-field pattern and
+    // behaviorally verified (None path is byte-for-byte the old fixed-reach search).
+    reach_by_r: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<(Option<Vec<usize>>, f64, u64)> {
     let allowed_o: Option<Vec<u8>> = match &allowed {
         Some(a) => Some(a.as_slice()?.to_vec()),
@@ -1416,6 +1426,10 @@ fn ondemand_search<'py>(
     };
     let ffield_o: Option<Vec<i32>> = match &ffield {
         Some(ff) => Some(ff.as_slice()?.to_vec()),
+        None => None,
+    };
+    let reach_by_r_o: Option<Vec<f64>> = match &reach_by_r {
+        Some(rr) => Some(rr.as_slice()?.to_vec()),
         None => None,
     };
     let index = get_ondemand_index(&coords);
@@ -1456,6 +1470,7 @@ fn ondemand_search<'py>(
             neut_o.as_deref(),
             ffield_o.as_deref(),
             forbid_dry,
+            reach_by_r_o.as_deref(),
         )
     }))
 }
@@ -1485,11 +1500,23 @@ fn ondemand_core(
     // 1 -> pure jump-minimization with fuel feasibility. Pair with an ffield built
     // with the same flag so the heuristic stays exact. Default false = soft (dry=3).
     forbid_dry: bool,
+    // Expanding reach (see ondemand_search). None = fixed scalar jump_range. Length
+    // = tank fuel states; indexed by r (clamped to the last slot).
+    reach_by_r: Option<&[f64]>,
 ) -> (Option<Vec<usize>>, f64, u64) {
     let coords = &idx.coords;
     let tree = &idx.tree;
     let n = coords.len();
     let boost = boost_mult * jump_range;
+    // Plain (unboosted) jump range at fuel state r: reach_by_r[r] grows as fuel
+    // burns; None keeps the fixed jump_range -> this path is identical to the old
+    // fixed-reach search. r clamped so an over-tank index yields the lightest reach.
+    let reach_plain = |ri: usize| -> f64 {
+        match reach_by_r {
+            Some(rb) if !rb.is_empty() => rb[ri.min(rb.len() - 1)],
+            _ => jump_range,
+        }
+    };
     // Fuel state only when a tank + scoop array is given; else plain min-jumps.
     let fuel = scoop.is_some() && tank_jumps >= 1;
     let t = if fuel { tank_jumps } else { 0 };
@@ -1602,8 +1629,8 @@ fn ondemand_core(
         // for the void-boundary gate -- identical to the field's gate.
         let pu = coords[u];
         let reach_u = match is_neutron {
-            Some(nn) if nn[u] == 0 => jump_range,
-            _ => boost,
+            Some(nn) if nn[u] == 0 => reach_plain(r),
+            _ => boost_mult * reach_plain(r),
         };
         cand.clear();
         let mut deg = 0usize;
