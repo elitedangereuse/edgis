@@ -398,6 +398,12 @@ function renderShips() {
   const shipRange = hasShip && !shipError;
   $("range").readOnly = shipRange;
   $("rangeNote").hidden = !shipRange;
+  if (shipRange) {
+    // Show the cargo folded into this range, so "set by your ship" explains why the
+    // range is what it is (cargo adds mass -> shorter range).
+    const c = cargoTons();
+    $("rangeNote").textContent = c > 0 ? `set by your ship (${c} t cargo)` : "set by your ship";
+  }
   $("range").classList.toggle("has-note", shipRange);
   $("range").title = shipRange
     ? "Your ship's full-tank range (cargo included). Change Cargo to adjust it."
@@ -1017,7 +1023,13 @@ async function loadStatus() {
     renderAccessIndicator();
     const loggedIn = !!(me && me.authenticated);
     $("importCurrentShip").hidden = !loggedIn;
-    if (loggedIn) startPrefill = prefillFromCapi();
+    if (loggedIn) {
+      startPrefill = prefillFromCapi();
+      // Always pull the current in-game ship + cargo on arriving at the route tool
+      // (loadStatus runs once, when the panel first opens). Silent on failure; the
+      // "Import current ship" button stays for a manual refresh.
+      shipImport = importCurrentShip({ auto: true });
+    }
     setPlotWarming(!st.index_ready, st.index_build);
     const pill = $("accessPill");   // removed from the UI; guard if absent
     if (pill) {
@@ -1195,10 +1207,11 @@ const CAPI_ERRORS = {
   profile_unavailable: "Frontier's API did not answer. Try again in a few minutes.",
   no_recent_loadout: "No loadout for your current ship in your last 7 days of journal. Launch the game (or visit outfitting), then try again in a few minutes: Frontier's journal lags behind live play.",
 };
-async function importCurrentShip() {
+async function importCurrentShip(opts = {}) {
+  const auto = opts.auto === true;   // auto-import on route-tab open: silent on failure
   const btn = $("importCurrentShip");
   btn.disabled = true;
-  $("shipInfo").innerHTML = `<span class="tiny">Reading your ship from Frontier…</span>`;
+  if (!auto) $("shipInfo").innerHTML = `<span class="tiny">Reading your ship from Frontier…</span>`;
   try {
     const d = await fetch(`${SITE_CAPI}?ship=1&refresh=1`, { credentials: "include" })
       .then(r => r.json()).catch(() => ({}));
@@ -1210,7 +1223,7 @@ async function importCurrentShip() {
     updateFromRestore();
     const loadout = d.ship && d.ship.loadout;
     if (!loadout) {
-      $("shipInfo").innerHTML = `<span class="bad">${escapeHtml(CAPI_ERRORS[d.error] || CAPI_ERRORS.profile_unavailable)}</span>`;
+      if (!auto) $("shipInfo").innerHTML = `<span class="bad">${escapeHtml(CAPI_ERRORS[d.error] || CAPI_ERRORS.profile_unavailable)}</span>`;
       return;
     }
     // #175: import the live cargo tonnage from Frontier (newest journal Cargo
@@ -1223,7 +1236,9 @@ async function importCurrentShip() {
       localStorage.setItem(CARGO_LS, String(cargoTons()));
     }
     const err = await addShip(JSON.stringify(loadout));
-    $("shipInfo").innerHTML = err ? `<span class="bad">${escapeHtml(err)}</span>` : "";
+    // In auto mode only touch the status on success, so a background import never
+    // clobbers the panel with an error the user didn't ask for.
+    if (!auto || !err) $("shipInfo").innerHTML = err ? `<span class="bad">${escapeHtml(err)}</span>` : "";
   } finally {
     btn.disabled = false;
   }
