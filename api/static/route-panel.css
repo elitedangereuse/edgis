@@ -234,12 +234,38 @@
 #panel-route .num { text-align:right; font-family:var(--mono); font-variant-numeric:tabular-nums; }
 #panel-route .sys { font-family:var(--mono); }
 #panel-route .boost { color:var(--neutron); }
+/* Mobile: the route results switch to the shared glassy card view (one card per
+   leg) from milkyway's .responsive-table @media rule. Undo the desktop wide-table
+   rules (nowrap cells, right-aligned numbers, horizontal scroll) so they don't
+   fight the card layout. */
+@media (max-width:40rem) {
+  #panel-route .tablewrap { overflow-x:visible; margin-top:4px; }
+  #panel-route .tablewrap td { white-space:normal; }
+  #panel-route .num { text-align:left; }
+  /* Card header line: system name on the left, the "done" checkbox hard right, both
+     vertically centred; every other field takes its own full-width line below.
+     (The old labelled DONE row with a divider looked out of place.) */
+  #panel-route .responsive-table tr { display:flex; flex-wrap:wrap; align-items:center; }
+  #panel-route .responsive-table td { flex:0 0 100%; }
+  /* flex-basis:0 + min-width:0 so a long name wraps INSIDE its box (filling the space
+     left of the checkbox) instead of demanding its full width and bumping the
+     checkbox onto the next line. */
+  #panel-route .responsive-table td.sys { order:-2; flex:1 1 0; min-width:0; width:auto; padding-right:0.5rem; padding-bottom:0; border-bottom:0; }
+  #panel-route .responsive-table td.chk {
+    order:-1; flex:0 0 auto; display:flex; align-items:center; justify-content:flex-end;
+    width:auto; padding:0; margin:0; border-bottom:0;
+  }
+  #panel-route .responsive-table td.chk::before { display:none; }
+}
 #panel-route .spec { color:var(--muted); font-family:var(--mono); }
 /* Neutron class letter in neutron-blue (neutron steps are blue by convention,
    matching the button-icon blue). */
 #panel-route .spec.neutron { color:var(--neutron); }
 /* Spectral letter + fuel icon on one baseline-centred line (icon to the right). */
 #panel-route .starcell { display:inline-flex; align-items:center; gap:5px; }
+/* Fuel value + tank gauge as one inline unit (keeps the gauge beside the number
+   instead of dropping to the next line in the mobile card's label/value grid). */
+#panel-route .fuelval { display:inline-flex; align-items:center; gap:5px; }
 #panel-route .fuel { color:var(--ok); flex:none; }
 /* In-system scoop (neutron with a scoopable companion): green fuel-pump (the
    scooping colour), help cursor shows the companion distance tooltip. */
@@ -363,15 +389,17 @@
 
 /* Route stats + spansh comparison rows share one grid so their columns line
    up; spansh rows are the same cells, smaller. The best value per column is blue. */
-#panel-route .statgrid { display:grid; grid-template-columns:repeat(6, auto); justify-content:space-between;
-        column-gap:24px; row-gap:4px; margin:20px 0 8px; align-items:end; }
+/* Equal columns + top-aligned so the big numbers sit on one line regardless of how
+   many lines each label wraps to ("JUMPS" vs "NEUTRON JUMPS"). */
+#panel-route .statgrid { display:grid; grid-template-columns:repeat(6, 1fr);
+        column-gap:24px; row-gap:10px; margin:20px 0 8px; align-items:start; }
 #panel-route .statgrid #cmpOut, #panel-route .statgrid .statrow { display:contents; }
 #panel-route .cmp-head { grid-column:1 / -1; font-size:13px; margin-top:10px; }
 #panel-route .statrow.small .stat b { font-size:14px; }
 #panel-route .statrow.small .stat span { font-size:10px; }
 #panel-route .stat.best b { color:var(--neutron); }
 #panel-route .stat b .unit { font-size:.6em; font-weight:400; color:var(--muted); }
-@media (max-width:560px) { #panel-route .statgrid { grid-template-columns:repeat(3, auto); } }
+@media (max-width:560px) { #panel-route .statgrid { grid-template-columns:repeat(3, 1fr); } }
 
 /* Jump range set by the selected ship: read-only, readable, marked as derived. */
 #panel-route input#range:read-only { border-style:dashed; color:var(--accent-white); cursor:default; }

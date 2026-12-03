@@ -108,36 +108,79 @@ a:hover {
     #resultPre, #resultTable, .result-table {
         max-height: none;
         overflow-y: visible;
+        overflow-x: visible;
     }
-    #resultTable .responsive-table td {
+    /* ONE glassy card per row for EVERY result table -- system lookup, neighbors,
+       bodies AND the route plotter (route rows carry .responsive-table too). The
+       column header hides; each cell becomes a labelled line. Palette + glass match
+       the rest of the site (teal labels, translucent card over the galaxy image). */
+    .responsive-table thead { display: none; }
+    .responsive-table tbody,
+    .responsive-table tr,
+    .responsive-table td { display: block; width: 100%; }
+    .responsive-table tr {
+        margin: 0 0 0.6rem;
+        padding: 0.55rem 0.85rem;
+        border: 1px solid var(--line, rgba(255, 255, 255, 0.10));
+        border-radius: 0.8rem;
+        background: var(--field, rgba(255, 255, 255, 0.05));
+        -webkit-backdrop-filter: blur(6px);
+        backdrop-filter: blur(6px);
+    }
+    .responsive-table td {
         display: grid;
         grid-template-columns: 6.5rem 1fr;
         align-items: baseline;
         justify-items: start;
-        gap: 0.2rem 0.75rem;
-        padding: 0.35rem 0;
+        gap: 0.15rem 0.75rem;
+        padding: 0.3rem 0;
+        border: 0;
+        border-bottom: 1px solid var(--line2, rgba(255, 255, 255, 0.06));
+        white-space: normal;        /* undo the desktop nowrap */
         overflow-wrap: anywhere;
-        white-space: normal;  /* the mobile card wraps; undo the desktop nowrap */
+        text-align: left;
     }
-    #resultTable .responsive-table td::before {
+    .responsive-table td:last-child { border-bottom: 0; padding-bottom: 0; }
+    .responsive-table td::before {
+        content: attr(data-label);
         white-space: nowrap;
         text-transform: uppercase;
-        font-size: 0.66rem;
-        letter-spacing: 0.04em;
-        opacity: 0.85;
-    }
-    /* Name = the row's identity: full width, larger, above its label. */
-    #resultTable .responsive-table td[data-label="Name"] {
-        grid-template-columns: 1fr;
-        font-size: 0.95rem;
+        font-size: 0.64rem;
+        letter-spacing: 0.05em;
         font-weight: 600;
-        color: var(--accent-white, #e6edf3);
-        padding-bottom: 0.5rem;
+        /* Readable light-blue, matching the body-detail card labels so every result
+           view shares one palette (the old --accent-blue was 40%-alpha = too faint). */
+        color: #8fb3d9;
     }
-    /* Actions icons align to the right of the value column. */
-    #resultTable .responsive-table td.table-actions-cell {
-        justify-items: end;
+    /* Blank value cells (e.g. no fuel/star on a leg) collapse -- no lone label. */
+    .responsive-table td:empty { display: none; }
+    /* The name / system is the card's identity: full width, bright, no label.
+       Case-insensitive so every renderer's name column qualifies (bodies -> "Name",
+       neighbors/lookup -> "name", route -> .sys). */
+    .responsive-table td[data-label="Name" i],
+    .responsive-table td[data-label="System" i],
+    .responsive-table td.sys {
+        display: block;
+        font-size: 1rem;
+        font-weight: 600;
+        color: var(--accent-white, #f8f8ff);
+        padding-bottom: 0.4rem;
     }
+    .responsive-table td[data-label="Name" i]::before,
+    .responsive-table td[data-label="System" i]::before,
+    .responsive-table td.sys::before { display: none; }
+    /* Actions row: icons in a right-aligned horizontal row (a grid cell would stack
+       each button in its own column), no label. */
+    .responsive-table td.table-actions-cell,
+    .responsive-table td.acts {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 0.5rem;
+        padding-top: 0.5rem;
+    }
+    .responsive-table td.table-actions-cell::before,
+    .responsive-table td.acts::before { display: none; }
 }
 
 #resultPre::-webkit-scrollbar, #resultTable::-webkit-scrollbar, .result-table::-webkit-scrollbar {

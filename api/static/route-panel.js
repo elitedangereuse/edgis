@@ -1412,7 +1412,7 @@ function saveDone() {
   } catch (e) { /* ignore */ }
 }
 function doneBox(sys) {
-  return `<td class="chk"><input type="checkbox" class="done-box" data-sys="${escapeHtml(sys)}"`
+  return `<td class="chk" data-label="Done"><input type="checkbox" class="done-box" data-sys="${escapeHtml(sys)}"`
     + `${doneSet.has(sys) ? " checked" : ""} title="Mark this system done" /></td>`;
 }
 
@@ -1421,18 +1421,18 @@ function doneBox(sys) {
 function sourceRow(r, hasFuel, tankMax) {
   const sc = r.source_coords || {};
   const left = fmt(r.straight_line_ly, 0);
-  const nums = `<td class="num">0</td><td class="num">${left}</td>`;
+  const nums = `<td class="num" data-label="Jumped">0</td><td class="num" data-label="Left">${left}</td>`;
   // Departure fuel = first leg's tank level before its burn.
   const j0 = (r.jumps || [])[0];
   const start = j0 && j0.fuel_in_tank != null
     ? j0.fuel_in_tank + (j0.fuel_used || 0) : null;
   const fuel = hasFuel
-    ? `<td class="num fuelcell">${start != null ? `${fmt(start, 1)}${fuelTank(start, tankMax)}` : ""}</td>` : "";
+    ? `<td class="num fuelcell" data-label="Fuel">${start != null ? `<span class="fuelval">${fmt(start, 1)}${fuelTank(start, tankMax)}</span>` : ""}</td>` : "";
   return `<tr class="src-row${doneSet.has(r.source) ? " done" : ""}">
       ${doneBox(r.source)}
-      <td class="num">0</td>
+      <td class="num" data-label="Jump">0</td>
       <td class="sys">${copyBtn(r.source)}${sysName(r.source)}</td>
-      <td>${epWrap(fromMarker, r.source_mainstar ? spectralCell({ spectral: r.source_mainstar }) : "")}</td>
+      <td data-label="Star">${epWrap(fromMarker, r.source_mainstar ? spectralCell({ spectral: r.source_mainstar }) : "")}</td>
       ${nums}
       ${fuel}
       ${actsCell(r.source, sc.x, sc.y, sc.z)}
@@ -1463,12 +1463,12 @@ function renderRoute(r) {
   const fuelCell = (j) => {
     if (!hasFuel) return "";
     const v = j ? j.fuel_in_tank : null;
-    if (v == null) return `<td class="num"></td>`;
+    if (v == null) return `<td class="num" data-label="Fuel"></td>`;
     // Highlight only where a scoop is actually needed (must_refuel). A scoopable
     // or in-flight-companion star still shows its green pump in the system cell,
     // but we don't tell the commander to stop there when the tank doesn't need it.
     const refuel = !!j.must_refuel;
-    return `<td class="num fuelcell${refuel ? " refuel" : ""}"${refuel ? ` title="Refuel here (planned): top up to full"` : ""}>${v.toFixed(1)}${fuelTank(v, tankMax)}</td>`;
+    return `<td class="num fuelcell${refuel ? " refuel" : ""}" data-label="Fuel"${refuel ? ` title="Refuel here (planned): top up to full"` : ""}><span class="fuelval">${v.toFixed(1)}${fuelTank(v, tankMax)}</span></td>`;
   };
   // "Don't scoop here, wait for X" tooltips name the next planned refuel.
   const nextRef = nextRefuelNames(r.jumps);
@@ -1479,11 +1479,11 @@ function renderRoute(r) {
     const risk = riskMap.get(i);
     return `<tr class="${risk ? "risk-row " : ""}${last ? "dst-row " : ""}${doneSet.has(name) ? "done" : ""}">
     ${doneBox(name)}
-    <td class="num">${i + 1}</td>
+    <td class="num" data-label="Jump">${i + 1}</td>
     <td class="sys ${j.neutron_star ? "boost" : ""}">${copyBtn(j.system ?? r.destination)}${sysName(name)}${injectBadge(j.inject_grade)}${riskBadge(risk)}</td>
-    <td>${epWrap(last ? toMarker : "", spectralCell({ ...j, next_refuel: nextRef[i] }))}</td>
-    <td class="num">${fmt(j.distance_jumped, 1)}</td>
-    <td class="num">${fmt(j.distance_left, 0)}</td>
+    <td data-label="Star">${epWrap(last ? toMarker : "", spectralCell({ ...j, next_refuel: nextRef[i] }))}</td>
+    <td class="num" data-label="Jumped">${fmt(j.distance_jumped, 1)}</td>
+    <td class="num" data-label="Left">${fmt(j.distance_left, 0)}</td>
     ${fuelCell(j)}
     ${actsCell(j.system ?? (last ? r.destination : null), j.x, j.y, j.z)}
   </tr>`;
@@ -1513,7 +1513,7 @@ function renderRoute(r) {
       </div>
     </div>
     <div class="tablewrap result-table">
-      <table><thead><tr>${header}</tr></thead>
+      <table class="responsive-table"><thead><tr>${header}</tr></thead>
       <tbody>${rows}</tbody></table>
     </div>`;
   updateCompareButton();  // enable + set exact/neutron tooltip for the plotted route

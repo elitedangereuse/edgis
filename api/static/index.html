@@ -2863,7 +2863,7 @@
        const atmosphereHtml = atmosphereRaw ? renderAtmosphere(atmosphereRaw) : '';
        const parentsHtml = parentsRaw ? renderParents(parentsRaw) : '';
        return `
-      <div style="background:rgba(9,13,19,0.82);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,0.12);border-radius:14px;padding:16px">
+      <div style="background:var(--field,rgba(255,255,255,0.04));border:1px solid var(--line,rgba(255,255,255,0.10));border-radius:14px;padding:16px">
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
           <button type="button" onclick="backToBodiesList()" title="Back to the body list"
             style="display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:6px 10px;border-radius:9px;color:#8fb3d9;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.08);cursor:pointer">
