@@ -4330,6 +4330,15 @@ _SOLVE_POOL_URL = os.getenv("EDGIS_SOLVE_POOL_URL") or None
 _SOLVE_POOL_WHEN = (os.getenv("EDGIS_SOLVE_POOL_WHEN") or "busy").lower()
 _SOLVE_POOL_TIMEOUT = float(os.getenv("EDGIS_SOLVE_POOL_TIMEOUT") or "90")
 
+# Separate pool for the Oracle (fuel-aware full-galaxy) engine, gated behind the
+# contraction cookie. Unlike the geometry pool this is a POST /route (the pod needs
+# the loadout to compute fuel) and the result is SHIP-SPECIFIC, so it bypasses the
+# ship-agnostic geometry cache and is handled in plot_route_post, not here. The pod
+# returns the finished + fuel-enforced route, or 503 (not an oracle route).
+_ORACLE_POOL_URL = os.getenv("EDGIS_ORACLE_POOL_URL") or None
+_ORACLE_POOL_ROUTE_KEY = os.getenv("EDGIS_ORACLE_POOL_ROUTE_KEY") or None
+_ORACLE_POOL_TIMEOUT = float(os.getenv("EDGIS_ORACLE_POOL_TIMEOUT") or "170")
+
 
 def _offload_token() -> "str | None":
     f = os.getenv("EDGIS_SOLVE_POOL_TOKEN_FILE")
@@ -4396,6 +4405,50 @@ async def _offload_geometry_solve(
         return d if d.get("total_jumps") is not None else None
     except Exception:  # timeout / proxy blip / bad response -> local fallback
         logger.warning("offload to k8s pool failed; local fallback", exc_info=True)
+        return None
+
+
+def _should_offload_oracle() -> bool:
+    """Oracle offload eligible when its pool + key are configured. No busy gate: the
+    contraction cookie IS the opt-in, so every eligible cookie route goes to the pod
+    (that is the point -- serve the Oracle from the pod), falling back locally on 503."""
+    return bool(_ORACLE_POOL_URL and _ORACLE_POOL_ROUTE_KEY)
+
+
+async def _offload_oracle_solve(req, supercharge) -> "dict | None":
+    """POST a fuel-aware route to the k8s Oracle pod (its POST /route, contraction
+    cookie set). The pod runs the fuel-aware full-galaxy Oracle and returns the
+    finished, fuel-enforced route dict. Returns None on 503 (not an oracle route),
+    any other status, or a transport error -> the caller solves locally."""
+    body = {
+        "from": req.from_, "to": req.to, "range": req.jump_range,
+        "loadout": req.loadout,
+    }
+    if supercharge is not None:
+        body["supercharge"] = supercharge
+    if req.cargo:
+        body["cargo"] = req.cargo
+    if req.companion_max_ls is not None:
+        body["companion_max_ls"] = req.companion_max_ls
+    if req.scoop_max_ls:
+        body["scoop_max_ls"] = req.scoop_max_ls
+    if req.inject_mult and req.inject_mult > 1.0:
+        body["inject_mult"] = req.inject_mult
+    url = _ORACLE_POOL_URL.rstrip("/") + "/route"
+    headers = {"x-route-key": _ORACLE_POOL_ROUTE_KEY, "Cookie": "contraction=true"}
+    ca = os.getenv("EDGIS_ORACLE_POOL_CA_FILE")
+    try:
+        async with httpx.AsyncClient(verify=ca or True, timeout=_ORACLE_POOL_TIMEOUT) as client:
+            r = await client.post(url, json=body, headers=headers)
+        if r.status_code == 503:  # oracle-declined (dense / not an oracle route)
+            return None
+        if r.status_code != 200:
+            logger.warning("oracle pool returned %s; local fallback", r.status_code)
+            return None
+        d = r.json()
+        return d if d.get("total_jumps") is not None else None
+    except Exception:
+        logger.warning("oracle offload failed; local fallback", exc_info=True)
         return None
 
 
@@ -4901,6 +4954,37 @@ async def plot_route_post(
     # (EDGIS_SPARSE_GRAPH); everywhere else the flag is inert. Any engine miss
     # falls through to the production pipeline inside graph_route.
     fullgraph = request.cookies.get("contraction") == "true"
+    # Oracle offload (behind the contraction cookie): hand a fuel-aware route to the
+    # k8s Oracle pod, which runs the fuel-aware full-galaxy engine end-to-end and
+    # returns the finished, fuel-enforced route. 503 (not an oracle route) or any
+    # failure -> fall through to the normal local pipeline below, so a cookie route
+    # can only be helped, never broken. Bypasses the ship-agnostic geometry cache
+    # (this result depends on the loadout) and braben's own fuel enforcement (the
+    # pod already ran it).
+    if fullgraph and req.loadout and tank_jumps >= 1 and _should_offload_oracle():
+        _oracle = await _offload_oracle_solve(req, supercharge)
+        if _oracle is not None:
+            _oracle["access"] = access.get("via")
+            _log_route_trace(
+                "route-oracle-offload", tool="edgis", frm=req.from_, to=req.to,
+                range=req.jump_range, status="ok",
+                total_jumps=_oracle.get("total_jumps"), engine=_oracle.get("engine"),
+                # The pod stamps its worker label in the result; carry it here so the
+                # resolver panel attributes the solve to the k8s worker (the pod's own
+                # trace lives in the pod and may not reach loki).
+                resolver=_oracle.get("resolver"),
+                duration_s=round(time.monotonic() - _t0, 3),
+                access=access.get("via"), caller=access.get("caller"),
+            )
+            return _oracle
+        # Offload attempted but the pod declined (503: not an oracle route) or was
+        # unreachable -> trace the attempt so the panel shows offload TRIES, not just
+        # wins, then fall through to the local solve below.
+        _log_route_trace(
+            "route-oracle-declined", tool="edgis", frm=req.from_, to=req.to,
+            range=req.jump_range, status="fallback-local",
+            access=access.get("via"), caller=access.get("caller"),
+        )
     result = await _solve_route_cached(
         req.from_,
         req.to,
