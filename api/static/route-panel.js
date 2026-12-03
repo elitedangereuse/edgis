@@ -1231,9 +1231,20 @@ async function importCurrentShip(opts = {}) {
     // event is in range -- leave the field as-is then. Set it BEFORE addShip so
     // the ship summary (and its auto-filled range) already accounts for it.
     const cargo = d.ship.cargo;
-    if (cargo != null && Number.isFinite(Number(cargo))) {
+    const haveCargo = cargo != null && Number.isFinite(Number(cargo));
+    if (haveCargo) {
       $("cargo").value = String(Math.max(0, Math.round(Number(cargo))));
       localStorage.setItem(CARGO_LS, String(cargoTons()));
+    }
+    // #178: an AUTO import (on panel open) must NOT switch away from a ship the
+    // user has already selected. The CAPI read is slow, so it used to resolve
+    // after the user picked a SLEF and plotted, clobbering it with the in-game
+    // ship. When a ship is already active, only refresh the cargo (and the range
+    // it implies) -- the in-game ship still auto-imports when NONE is selected.
+    // Manual "Import current ship" (auto=false) always switches, as intended.
+    if (auto && activeShip() >= 0) {
+      if (haveCargo && shipInfo) importShip();  // re-read the active ship at the new cargo
+      return;
     }
     const err = await addShip(JSON.stringify(loadout));
     // In auto mode only touch the status on success, so a background import never
