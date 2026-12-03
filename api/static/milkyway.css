@@ -1031,3 +1031,16 @@ a:hover {
     color: var(--row-act-hover);
     outline: none;
 }
+
+/* ---- Easter egg: "red alert" theme -----------------------------------------
+   Three clicks in a row on your logged-in CMDR name flip the whole blue/cyan
+   identity to red. One hue-rotate on the page catches EVERY blue (UI accents,
+   neutron markers, card labels) with the exact same shade variations, and
+   carries the guardian-obelisk background from cyan to red in the same pass.
+   Wired in index.html (toggles `redshift` on <html>, persisted in localStorage).
+   Filter the UI (<main>) and the obelisk (body::before) SEPARATELY, never their
+   shared ancestor <body>: a filter on an ancestor makes it the containing block for
+   the fixed obelisk, which then clips to <body>'s short height instead of the
+   viewport. body::before keeps its own base filter, with hue-rotate appended. */
+html.redshift main { filter: hue-rotate(158deg) saturate(1.2) brightness(0.82); }
+html.redshift body::before { filter: brightness(0.72) saturate(1.45) hue-rotate(158deg); }

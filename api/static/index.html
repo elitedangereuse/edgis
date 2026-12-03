@@ -1032,6 +1032,31 @@
        })
        .catch(() => {});
 
+     // Easter egg: three clicks in a row on your CMDR name flip the blue theme to
+     // "red alert" (and the guardian obelisk from cyan to red). Persisted, so it
+     // sticks until you triple-click again. Only reachable while logged in (the chip
+     // is hidden otherwise).
+     (function () {
+       const REDSHIFT_LS = 'edgis_redshift';
+       if (localStorage.getItem(REDSHIFT_LS) === '1') {
+         document.documentElement.classList.add('redshift');
+       }
+       const nameEl = document.getElementById('cmdrChipName');
+       if (!nameEl) return;
+       let clicks = 0, resetTimer = null;
+       nameEl.style.cursor = 'pointer';
+       nameEl.addEventListener('click', () => {
+         clicks += 1;
+         clearTimeout(resetTimer);
+         resetTimer = setTimeout(() => { clicks = 0; }, 600);
+         if (clicks >= 3) {
+           clicks = 0;
+           const on = document.documentElement.classList.toggle('redshift');
+           try { localStorage.setItem(REDSHIFT_LS, on ? '1' : '0'); } catch (e) { /* ignore */ }
+         }
+       });
+     })();
+
      // Bridge so the Route plotting panel (route-panel.js) can drive the hero logo,
      // and the tagline's E·D·G·I·S initials, lit in turn while a route plots.
      const heroTagline = document.querySelector('.hero-tagline');

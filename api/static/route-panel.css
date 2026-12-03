@@ -205,7 +205,7 @@
 #panel-route .summary { display:flex; gap:24px; flex-wrap:wrap; margin:20px 0 8px; align-items:flex-end; }
 #panel-route .stat { display:flex; flex-direction:column; }
 #panel-route .stat b { font-size:20px; font-family:var(--mono); color:var(--accent-white,#f8f8ff); }
-#panel-route .stat span { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.5px; }
+#panel-route .stat span { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.5px; white-space:nowrap; }
 #panel-route .meta { color:var(--muted); font-size:12px; font-family:var(--mono); }
 #panel-route #cmpOut { margin:12px 0 2px; font-size:13px; }
 #panel-route .good { color:var(--ok); } #panel-route .bad { color:var(--err); }
@@ -391,7 +391,7 @@
    up; spansh rows are the same cells, smaller. The best value per column is blue. */
 /* Equal columns + top-aligned so the big numbers sit on one line regardless of how
    many lines each label wraps to ("JUMPS" vs "NEUTRON JUMPS"). */
-#panel-route .statgrid { display:grid; grid-template-columns:repeat(6, 1fr);
+#panel-route .statgrid { display:grid; grid-template-columns:repeat(6, auto); justify-content:space-between;
         column-gap:24px; row-gap:10px; margin:20px 0 8px; align-items:start; }
 #panel-route .statgrid #cmpOut, #panel-route .statgrid .statrow { display:contents; }
 #panel-route .cmp-head { grid-column:1 / -1; font-size:13px; margin-top:10px; }
@@ -399,7 +399,10 @@
 #panel-route .statrow.small .stat span { font-size:10px; }
 #panel-route .stat.best b { color:var(--neutron); }
 #panel-route .stat b .unit { font-size:.6em; font-weight:400; color:var(--muted); }
-@media (max-width:560px) { #panel-route .statgrid { grid-template-columns:repeat(3, 1fr); } }
+@media (max-width:560px) {
+  #panel-route .statgrid { grid-template-columns:repeat(3, 1fr); }
+  #panel-route .stat span { white-space:normal; }  /* narrow 3-up columns: let labels wrap again */
+}
 
 /* Jump range set by the selected ship: read-only, readable, marked as derived. */
 #panel-route input#range:read-only { border-style:dashed; color:var(--accent-white); cursor:default; }
