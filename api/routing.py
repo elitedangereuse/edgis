@@ -2105,9 +2105,9 @@ def graph_route(
     )
     # Gate B2 by distance: on long/rim routes B1 is already slow, the range-growth
     # win is modest, and an unsafe B2 route would trigger the caller's guard into a
-    # costly second (B1) solve that could blow the time cap. Below the cap, B2's
-    # two-phase fits comfortably. Colonia<->Sol (~22 kly) stays in; Beagle (~65 kly)
-    # falls back to pure B1.
+    # costly second (B1) solve that could blow the time cap. The cap (EDGIS_B2_MAX_LY,
+    # default 100 kly) is a safety ceiling for pathological inputs, not a real-route
+    # limiter: every route players plot (incl. Sol<->Beagle ~65 kly) stays in B2.
     use_range = (
         _rbr is not None
         and float(_rbr.max()) > float(_rbr[0]) + 1e-9
