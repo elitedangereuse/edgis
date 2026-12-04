@@ -70,6 +70,9 @@
 #panel-route .nextcopy { font:inherit; color:var(--accent); font-weight:600; cursor:pointer;
     background:rgba(96,195,255,.10); border:1px solid var(--line); border-radius:.4rem; padding:.05rem .4rem; }
 #panel-route .nextcopy:hover { background:rgba(96,195,255,.18); }
+/* Confirmed on the clipboard: green with a tick, so the CMDR knows it's ready to paste. */
+#panel-route .nextcopy.copied { color:var(--ok); border-color:rgba(83,208,138,.5); background:rgba(83,208,138,.12); }
+#panel-route .nextcopy.copied::after { content:" ✓"; }
 /* The CMDR's current waypoint: a cyan left-accent + faint glow so it stands out
    from both plain and done rows (done rows dim; this one must not). */
 #panel-route tr.at-cmdr > td { background:rgba(96,195,255,.10); }

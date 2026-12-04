@@ -1518,18 +1518,17 @@ async function syncProgressFromFrontier(opts = {}) {
     const advanced = idx !== lastProgIdx;
     if (status) {
       status.innerHTML = nextSys
-        ? `At <b>${escapeHtml(sys)}</b> → next <button type="button" class="nextcopy" data-copy="${escapeHtml(nextSys)}" title="Copy, then paste into the galaxy-map search in game">${escapeHtml(nextSys)}</button> · ${left} jump${left === 1 ? "" : "s"} left`
+        ? `At <b>${escapeHtml(sys)}</b> → next <button type="button" class="nextcopy${nextSys === lastCopiedSys ? " copied" : ""}" data-copy="${escapeHtml(nextSys)}" title="Copy, then paste into the galaxy-map search in game">${escapeHtml(nextSys)}</button> · ${left} jump${left === 1 ? "" : "s"} left`
         : `Arrived at <b>${escapeHtml(sys)}</b> ✓`;
     }
     // Copy the next hop so the CMDR pastes it straight into the galaxy-map
-    // search: always on a manual click (a user gesture = reliable), and
-    // best-effort when a poll detects a FRESH arrival (not the initial render,
-    // which must not clobber the clipboard on page load). The visible chip above
-    // is the guaranteed one-click fallback if the browser blocks a background write.
+    // search. Browsers block clipboard writes unless the tab is FOCUSED, and
+    // Frontier's journal lags, so a blind background write on arrival rarely
+    // lands. Instead we REMEMBER the next system and flush it the moment the tab
+    // regains focus (i.e. when the CMDR alt-tabs back to read it). Manual clicks
+    // flush immediately (already focused). The chip stays as a one-click fallback.
     const freshArrival = advanced && lastProgIdx >= 0;
-    if (nextSys && (!auto || freshArrival) && navigator.clipboard) {
-      navigator.clipboard.writeText(nextSys).catch(() => {});
-    }
+    if (nextSys && (!auto || freshArrival)) armNextCopy(nextSys);
     // Only scroll when the position ADVANCED, so a background poll never yanks
     // the page while the CMDR is reading it.
     if (advanced) {
@@ -1551,9 +1550,35 @@ function startProgressPoll() {
   }, 90000);
 }
 function stopProgressPoll() { if (progPollTimer) { clearInterval(progPollTimer); progPollTimer = null; } }
-// Pause polling when the tab is hidden; a fresh read on return catches up.
+
+// --- next-system clipboard copy (focus-gated; see armNextCopy call site) ------
+let pendingCopySys = null;
+let lastCopiedSys = null;   // keeps the chip's green "copied" state across re-renders
+function nextChip() { const s = $("progStatus"); return s ? s.querySelector(".nextcopy") : null; }
+// Flush the remembered next system to the clipboard. Browsers only allow this
+// while the document is focused, so we gate on it and keep the value pending
+// until a focused moment arrives (tab regains focus, a click, etc.).
+function flushNextCopy() {
+  if (!pendingCopySys || !navigator.clipboard || !document.hasFocus()) return;
+  const sys = pendingCopySys;
+  navigator.clipboard.writeText(sys).then(() => {
+    if (pendingCopySys === sys) pendingCopySys = null;
+    lastCopiedSys = sys;
+    const chip = nextChip();
+    if (chip && chip.dataset.copy === sys) { chip.classList.add("copied"); chip.title = "Copied - paste into the galaxy-map search in game"; }
+  }).catch(() => {});
+}
+function armNextCopy(sys) { pendingCopySys = sys; flushNextCopy(); }   // try now, else on next focus
+// Flush on every focused moment so a next-system queued while the tab was hidden
+// (CMDR in-game) copies the instant they alt-tab back. Cheap: no-ops when nothing
+// is pending or the write already succeeded.
+window.addEventListener("focus", flushNextCopy);
+// Pause polling when hidden; on return, re-read position (catches a jump made
+// while away) and flush any pending copy now that we're focused again.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && progPollTimer) syncProgressFromFrontier({ auto: true });
+  if (document.visibilityState !== "visible") return;
+  if (progPollTimer) syncProgressFromFrontier({ auto: true });
+  flushNextCopy();
 });
 
 // The departure system as row #0 (like spansh): jumped from source is 0, "left"
