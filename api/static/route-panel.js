@@ -1473,7 +1473,9 @@ let capiAvailable = false;      // set by loadStatus when signed in to Frontier
 const AUTOPROG_LS = "edgis_route_autoprogress";
 let progPollTimer = null;
 let lastProgIdx = -1;           // reset per route; drives "scroll into view on advance"
-function autoProgressOn() { return localStorage.getItem(AUTOPROG_LS) === "1"; }
+// On by default: an unset preference counts as enabled, so signed-in commanders
+// get live progress without opting in. Explicitly toggling off persists "0".
+function autoProgressOn() { return (localStorage.getItem(AUTOPROG_LS) ?? "1") === "1"; }
 function normSys(s) { return (s || "").trim().toLowerCase(); }
 function progBoxes() { return [...$("out").querySelectorAll(".done-box")]; }
 // Tick boxes 0..idx (union with current ticks), mark idx as the CMDR's position.
