@@ -4897,12 +4897,16 @@ class RouteRequest(BaseModel):
 
 
 @app.post("/route/ship", include_in_schema=False)
-def import_ship(
-    req: ShipImportRequest,
-    access: dict = Depends(entitlements.require_entitlement("route")),
-):
+def import_ship(req: ShipImportRequest):
     """Parse an EDSY/SLEF loadout into a display summary (no solve): the UI
-    uses it to auto-fill the jump range and show tank/scoop on paste."""
+    uses it to auto-fill the jump range and show tank/scoop on paste.
+
+    Public (no entitlement): this is a pure loadout parser, not the gated
+    route-plot feature. Gating it blocked the demo ship from loading and SLEF
+    paste preview for not-yet-entitled users during early access, while plotting
+    (POST /route) stays gated -- so a demo ship now loads and shows its range,
+    and the clean early-access message appears at plot time, not as a confusing
+    "couldn't load the demo ship" error."""
     params = fsd.parse_loadout(req.loadout, req.cargo)
     if params is None:
         raise HTTPException(

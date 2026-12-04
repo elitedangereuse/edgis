@@ -324,8 +324,9 @@ function renderShipCard() {
   const s = loadShips()[activeShip()];
   if (!s) {
     el.innerHTML = `<div class="ship-card__name">No ship selected</div>`
-      + `<p class="tiny">Routes plot at the jump range above, without fuel awareness. `
-      + `Pick a stored ship, or add one: import the ship you fly in game, or paste a loadout.</p>`;
+      + `<p class="tiny">Without a ship, routes use the jump range above and <b>ignore fuel</b> `
+      + `(no scooping or in-flight range growth). <b>Log in</b> to import your in-game ship, `
+      + `or paste a <b>SLEF</b> (EDSY export) below.</p>`;
     return;
   }
   const d = parseLoadout(s.loadout) || {};
@@ -408,6 +409,25 @@ function renderShips() {
   $("range").title = shipRange
     ? "Your ship's full-tank range (cargo included). Change Cargo to adjust it."
     : "";
+  refreshNoShipPrompt();
+}
+
+// The yellow "you need a ship" prompt. Reused on landing AND on a plot attempt with
+// no ship, so the copy stays in one place.
+function noShipWarningHtml() {
+  return `<div class="msg warn">Plotting needs a ship. <b>Log in</b> to import your in-game ship, or paste a <b>SLEF</b> (EDSY export) in “Ship &amp; options” above.<div class="demo-row" style="margin-top:8px">Just testing? <button type="button" class="linkbtn" id="demoShip">Try a demo ship</button></div></div>`;
+}
+// Show the prompt as soon as the panel opens with no ship (a first-time visitor used to
+// only discover the requirement by clicking Plot, or via the easy-to-miss Ship & options
+// copy). Clear it the moment a ship appears. Never clobbers a plotted result: only writes
+// when the output is empty or already showing this prompt.
+function refreshNoShipPrompt() {
+  const out = $("out"); if (!out) return;
+  if (activeShip() >= 0) {
+    if (out.dataset.noship === "1") { out.innerHTML = ""; delete out.dataset.noship; }
+  } else if (out.dataset.noship === "1" || !out.textContent.trim()) {
+    out.innerHTML = noShipWarningHtml(); out.dataset.noship = "1";
+  }
 }
 
 // /route/ship for a loadout: { info } or { error } (never throws).
@@ -1730,7 +1750,7 @@ async function plot(isRetry = false) {
   // #170: no SLEFless plotting. A route needs a ship -- prompt to log in (auto-import
   // the in-game ship) or paste a SLEF, and offer a proven demo ship for a quick test.
   if (!loadout) {
-    $("out").innerHTML = `<div class="msg warn">Plotting needs a ship. <b>Log in</b> to import your in-game ship, or paste a <b>SLEF</b> (EDSY export) in “Ship &amp; options” above.<div class="demo-row" style="margin-top:8px">Just testing? <button type="button" class="linkbtn" id="demoShip">Try a demo ship</button></div></div>`;
+    $("out").innerHTML = noShipWarningHtml(); $("out").dataset.noship = "1";
     $("go").disabled = false; setBusy(false);
     return;
   }
