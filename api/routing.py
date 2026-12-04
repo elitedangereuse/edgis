@@ -1470,7 +1470,234 @@ _FGX_NEIGHBOR_CAP = int(_os.environ.get("EDGIS_FGX_NEIGHBOR_CAP") or "64")
 # Max tank_jumps the fullgraph engine engages for (gate). CSR needed <=2; raise
 # for on-demand once mid-tank is validated.
 _FGX_TANK_MAX = int(_os.environ.get("EDGIS_FGX_TANK_MAX") or "2")
+# Oracle-only deployment (the k8s burst pod): the pod carries the Oracle layers
+# but NOT the memory headroom for the corridor/beam pipeline, which realizes a
+# wide DB corridor + fuel states and OOM-kills a small pod on a dense/long route.
+# When set, graph_route refuses (OracleDeclined -> 503) instead of falling through
+# to that pipeline, so the offload caller keeps the route on the main cluster.
+_FGX_ORACLE_ONLY = _os.environ.get("EDGIS_FGX_ORACLE_ONLY") == "1"
 _permit_mask_cache: object = None
+
+
+class OracleDeclined(Exception):
+    """Raised by graph_route in Oracle-only mode when the Oracle engine does not
+    produce a route (ineligible route class, guard bail, or no layers-route). The
+    endpoint translates it to HTTP 503 so the caller falls back to the main
+    cluster rather than running the memory-heavy corridor/beam pipeline here."""
+
+# --- Oracle (connectivity) engine, STAGING-ONLY via EDGIS_FGX_ORACLE=1 ---------------
+# The on-demand search over a route-scoped tube of the FULL neutron index AUGMENTED with
+# the M-50 refuel layer + the all-star completion (fills the 50ly floor in the sparse rim),
+# an exact backward_min_jumps heuristic and forbid_dry fuel feasibility. The M/completion
+# nodes are SEARCH-ONLY (fuel-feasibility + off-axis guidance); the result is mapped back to
+# a NEUTRON backbone (global index ids) and handed to the proven _realize_graph/_finalize,
+# which re-bridges with real DB stars. So M/completion never need id64/names.
+# [[poisson-disk-switch-spec]] [[spansh-gap-is-expanding-range]] [[staging-prod-separation]]
+_FGX_ORACLE = _os.environ.get("EDGIS_FGX_ORACLE") == "1"
+_FGX_TUBE_LY = float(_os.environ.get("EDGIS_FGX_TUBE_LY") or "2000.0")
+_ORACLE_MLAYER_PATH = _os.environ.get("EDGIS_ORACLE_MLAYER") or ""
+_ORACLE_COMPLETION_PATH = _os.environ.get("EDGIS_ORACLE_COMPLETION") or ""
+_ORACLE_COMPLETION_SCOOP_PATH = _os.environ.get("EDGIS_ORACLE_COMPLETION_SCOOP") or ""
+# Above this aug node count, bail to the corridor (the per-route hfield build would blow
+# the worker timeout). ~800k keeps sparse-rim tubes (where the Oracle wins) in, dense out.
+_FGX_ORACLE_MAX_NODES = int(_os.environ.get("EDGIS_FGX_ORACLE_MAX_NODES") or "800000")
+# Max straight-line route length the Oracle engine engages for. 35 kly was the
+# bounded win class for the 6 Gi pod; a bigger pod can raise it (EDGIS_FGX_MAX_STRAIGHT_LY)
+# to attempt galaxy crossings, paired with a higher EDGIS_FGX_ORACLE_MAX_NODES.
+_FGX_MAX_STRAIGHT_LY = float(_os.environ.get("EDGIS_FGX_MAX_STRAIGHT_LY") or "35000")
+_oracle_layers_cache: object = None
+
+
+def _oracle_layers():
+    """Lazy-load (M-50 coords, completion coords, completion scoop) once per process.
+    Returns None if the flag/paths are unset or a file is missing (engine then no-ops)."""
+    global _oracle_layers_cache
+    if _oracle_layers_cache is not None:
+        return _oracle_layers_cache if _oracle_layers_cache is not False else None
+    out = None
+    try:
+        if _FGX_ORACLE and _ORACLE_MLAYER_PATH and _ORACLE_COMPLETION_PATH and _ORACLE_COMPLETION_SCOOP_PATH:
+            # mmap_mode='r' -> the arrays are memory-mapped read-only, so all gunicorn
+            # workers SHARE ONE page-cache copy instead of each holding a private ~880MB
+            # (3 private copies exhausted the shared box -> memory-shed "Heavy load", the
+            # same failure as the sparse-graph incident). Do NOT ascontiguousarray (copies);
+            # tube-masking reads the mmap and copies only the small per-route slice.
+            m = np.load(_ORACLE_MLAYER_PATH, mmap_mode="r")
+            c = np.load(_ORACLE_COMPLETION_PATH, mmap_mode="r")
+            cs = np.load(_ORACLE_COMPLETION_SCOOP_PATH, mmap_mode="r")
+            out = (m, c, cs)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).warning("oracle layers load failed; engine off", exc_info=True)
+        out = None
+    _oracle_layers_cache = out if out is not None else False
+    return out
+
+
+def _tube_mask(coords: np.ndarray, a: np.ndarray, b: np.ndarray, tube: float) -> np.ndarray:
+    # Chunked so the broadcast temporaries stay bounded (~chunk*3*8 bytes) regardless
+    # of catalog size. The naive whole-array form materialized ~900 MB of transients
+    # over the 19.4M M-layer + 16.6M completion mmaps on a dense (Sol->Colonia) tube and
+    # OOM-killed the worker before the node guard could even run. See poisson-disk-switch-spec.
+    seg = b - a
+    l2 = float(seg @ seg)
+    n = len(coords)
+    out = np.empty(n, dtype=bool)
+    step = 2_000_000
+    for i in range(0, n, step):
+        c = np.asarray(coords[i:i + step])
+        if l2 <= 0.0:
+            out[i:i + step] = np.linalg.norm(c - a, axis=1) <= tube
+        else:
+            t = np.clip(((c - a) @ seg) / l2, 0.0, 1.0)
+            out[i:i + step] = np.linalg.norm(c - (a + t[:, None] * seg), axis=1) <= tube
+    return out
+
+
+_HFIELD_CACHE_DIR = _os.environ.get("EDGIS_HFIELD_CACHE_DIR") or (
+    _os.path.dirname(_ORACLE_MLAYER_PATH) if _ORACLE_MLAYER_PATH else "")
+# Relaxed node cap when a precomputed per-dest hfield is available (no per-route
+# backward_min_jumps build to bound -> the guard that capped build cost can lift).
+_FGX_ORACLE_MAX_NODES_CACHED = int(_os.environ.get("EDGIS_FGX_ORACLE_MAX_NODES_CACHED") or "900000")
+# #24: expanding fuel reach (reach_by_r) in the Oracle search. Gated, OFF by default.
+_FGX_EXPANDING_REACH = _os.environ.get("EDGIS_FGX_EXPANDING_REACH") == "1"
+# Max ly^2 between a route destination and a cached hub for the cache to apply.
+_HFIELD_MATCH_LY2 = float(_os.environ.get("EDGIS_HFIELD_MATCH_LY") or "50.0") ** 2
+_hfield_registry_cache = None
+
+
+def _hfield_registry():
+    """[(dest_xyz, dst_node, path)] for cached max-reach per-dest full-galaxy hfields,
+    built over the same [neutron, M-50, completion] index order as the route tube. Reads
+    only the tiny dest/dst arrays (not the ~156MB field) so building the registry is cheap."""
+    global _hfield_registry_cache
+    if _hfield_registry_cache is not None:
+        return _hfield_registry_cache
+    reg = []
+    try:
+        import glob
+        for f in sorted(glob.glob(_os.path.join(_HFIELD_CACHE_DIR, "hfield_*_fullgalaxy_maxreach.npz"))):
+            try:
+                z = np.load(f)
+                reg.append((np.asarray(z["dest"], np.float64), int(z["dst"]), float(z["J"]), f))
+                z.close()
+            except Exception:
+                continue
+    except Exception:
+        pass
+    _hfield_registry_cache = reg
+    return reg
+
+
+def _cached_hfield_for_dest(dv):
+    """(dst_node, path) of the cached hub nearest this destination within the match
+    radius, else None. Coords match only gates the attempt; the dst-node equality check
+    at slice time is the real correctness gate."""
+    if not _HFIELD_CACHE_DIR:
+        return None
+    best = None
+    for dest_xyz, dst_node, cache_j, path in _hfield_registry():
+        d2 = float(((dest_xyz - dv) ** 2).sum())
+        if d2 <= _HFIELD_MATCH_LY2 and (best is None or d2 < best[0]):
+            best = (d2, dst_node, cache_j, path)
+    return None if best is None else (best[1], best[2], best[3])
+
+
+def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, tank, reach_by_r=None):
+    """Route-scoped augmented-graph Oracle -> a NEUTRON backbone (global index ids) for
+    _realize_graph. Neutrons (tube slice of the full index) + M-50 + completion (tube) guide a
+    fuel-feasible exact search; only the neutron waypoints are returned. None on no-route."""
+    layers = _oracle_layers()
+    if layers is None:
+        return None
+    M, C, CS = layers
+    # #24: expanding reach. The corridor's reach_by_r is BOOSTED; the ondemand kernel
+    # wants PLAIN (it applies boost_mult for neutrons). Engage only when gated AND the
+    # profile actually grows. _Jeff = light-tank (max) plain reach, so the hfield + geom
+    # floor stay an admissible lower bound once per-fuel reach can expand.
+    _plain = None
+    _Jeff = float(J)
+    if _FGX_EXPANDING_REACH and reach_by_r is not None and len(reach_by_r) >= 2:
+        _pr = [float(x) / float(boost_mult) for x in reach_by_r]
+        if max(_pr) > min(_pr) + 1e-9:
+            _plain = _pr
+            _Jeff = max(_pr)
+    nmask = _tube_mask(index.coords, sv, dv, _FGX_TUBE_LY)
+    if not nmask.any():
+        return None
+    n_glob = np.ascontiguousarray(np.where(nmask)[0])
+    nc = np.ascontiguousarray(index.coords[nmask])
+    nsc = (np.ascontiguousarray(scoop_arr[nmask]) if scoop_arr is not None
+           else np.zeros(len(nc), np.uint8))
+    nallow = (np.ascontiguousarray(allowed[nmask]) if allowed is not None
+              else np.ones(len(nc), np.uint8))
+    mm = _tube_mask(M, sv, dv, _FGX_TUBE_LY)
+    cm = _tube_mask(C, sv, dv, _FGX_TUBE_LY)
+    nnt = len(nc)
+    # Node-count guard: the per-route hfield build (backward_min_jumps) scales with the
+    # aug node count; a dense-origin tube pulls in millions of M-50 nodes -> >180s gunicorn
+    # timeout -> worker-killed 502. Above the cap, bail to the (instant) corridor so the
+    # Oracle only engages on bounded sparse-rim tubes where it wins AND finishes fast.
+    # Count from the (cheap bool) masks and bail BEFORE materializing the subsets so the
+    # bail path allocates nothing extra. (Real fix later: cache the hfield per hot dest.)
+    n_total = nnt + int(mm.sum()) + int(cm.sum())
+    # P3: a cached per-dest hfield removes the per-route build, so the node guard (which
+    # existed only to bound that build) relaxes for a matching hub; else the old cap holds.
+    _cached = _cached_hfield_for_dest(dv)
+    # Usable iff the cache was built at >= the reach this search needs as an admissible
+    # floor (_Jeff = J_light under expanding reach, else the fixed J). The J=95 caches
+    # cover every ship, so expanding reach gets the cache slice too (no per-route build).
+    _use_cache = _cached is not None and float(_cached[1]) >= _Jeff - 1e-6
+    _node_cap = _FGX_ORACLE_MAX_NODES_CACHED if _use_cache else _FGX_ORACLE_MAX_NODES
+    if n_total > _node_cap:
+        return None
+    mc = np.ascontiguousarray(M[mm])
+    cc = np.ascontiguousarray(C[cm])
+    ccs = np.ascontiguousarray(CS[cm])
+    aug = np.ascontiguousarray(np.vstack([nc, mc, cc]))
+    is_neu = np.ascontiguousarray(np.concatenate([
+        np.ones(nnt, np.uint8), np.zeros(len(mc) + len(cc), np.uint8)]))
+    scoop_aug = np.ascontiguousarray(np.concatenate([
+        nsc, np.ones(len(mc), np.uint8), ccs]))
+    # M/completion always usable; neutron usability from the (retry-mutated) allowed mask.
+    allow_aug = np.ascontiguousarray(np.concatenate([
+        nallow, np.ones(len(mc) + len(cc), np.uint8)]))
+    # boarding: nearest aug nodes to src/dst (numpy; aug is route-scoped so this is cheap)
+    d2s = ((aug - sv) ** 2).sum(1)
+    d2d = ((aug - dv) ** 2).sum(1)
+    dst_a = int(np.argmin(d2d))
+    kk = min(8, len(aug))
+    si = np.argpartition(d2s, kk - 1)[:kk]
+    srcs = [(int(i), 0.0 if d2s[i] < 1e-12 else float(math.ceil(np.sqrt(d2s[i]) / J))) for i in si]
+    dsts = [(dst_a, 0.0)]
+    # P3: slice the cached full-galaxy field when its dst node matches this route's dst
+    # node (same index order); else build the per-route hfield. If the relaxed cap let a
+    # large tube through but the cache does not actually apply, refuse (do not build a
+    # huge field that would blow the timeout) -> fall back to the corridor.
+    hf = None
+    if _use_cache:
+        lenN = len(index.coords)
+        tfi = np.concatenate([n_glob, lenN + np.where(mm)[0], lenN + len(M) + np.where(cm)[0]])
+        if int(tfi[dst_a]) == _cached[0]:
+            _z = np.load(_cached[2])
+            hf = np.ascontiguousarray(_z["hfield"][tfi].astype(np.int32))
+            _z.close()
+    if hf is None:
+        if _use_cache and n_total > _FGX_ORACLE_MAX_NODES:
+            return None
+        hf = np.ascontiguousarray(np.asarray(_native_route.backward_min_jumps(
+            aug, [dst_a], float(_Jeff), float(boost_mult), is_neutron=is_neu, gap_k=0), np.int32))
+    _rbr_arg = np.ascontiguousarray(_plain, np.float64) if _plain is not None else None
+    seq_aug, _c, _p = _native_route.ondemand_search(
+        aug, srcs, dsts, float(_Jeff), float(boost_mult), float(budget),
+        int(_FGX_NEIGHBOR_CAP), allowed=allow_aug, scoop=scoop_aug, tank_jumps=int(tank),
+        is_neutron=is_neu, hfield=hf, forbid_dry=True, reach_by_r=_rbr_arg)
+    if not seq_aug:
+        return None
+    # map back to the neutron backbone (drop M/completion guidance nodes)
+    backbone = [int(n_glob[i]) for i in seq_aug if i < nnt]
+    return backbone or None
 
 
 def _permit_mask(index):
@@ -1794,8 +2021,10 @@ def _repair_gaps(
 # Fuel-state cap for the fullgraph search: label arrays are n x (tank_jumps+1),
 # so an unbounded tank would cost ~GBs on big-tank ships that barely bind on
 # fuel anyway (the win lives on 2-4 jump tanks: cutter/type10/courier). A capped
-# tank is CONSERVATIVE (more refuel-eager than real), never unsafe.
-_FGX_TANK_CAP = 4
+# tank is CONSERVATIVE (more refuel-eager than real), never unsafe. Env-overridable:
+# the Oracle's win class is all tanks (route-scoped tube bounds the (node,r) states),
+# so staging raises it to model the real tank (caspian 28) rather than refuel every 4.
+_FGX_TANK_CAP = int(_os.environ.get("EDGIS_FGX_TANK_CAP") or "4")
 
 # Blacklist-retry rounds for the fullgraph solve: on an unrealizable backbone
 # edge, ban the arrival node and re-search (mirrors the corridor engine's
@@ -1863,6 +2092,7 @@ def _fullgraph_solve(
     tank_jumps: int,
     scoop_max_ls: float,
     filter_fn,
+    reach_by_r=None,
 ) -> Optional[dict]:
     """Experimental full-galaxy engine (cookie contraction=true): native A* over
     the precomputed sparse neutron graph, NO corridor. The off-axis neutrons the
@@ -1973,7 +2203,22 @@ def _fullgraph_solve(
         if budget <= 1.0:
             return _miss("no time budget left")
         try:
-            if ondemand:
+            if ondemand and _FGX_ORACLE:
+                # Oracle: route-scoped augmented graph -> neutron backbone (global ids).
+                seq = _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t, reach_by_r)
+                _cost, _pops = -1.0, 0
+                if seq is None and _oracle_layers() is not None:
+                    seq = []  # layers present but no route found -> normal miss below
+                elif seq is None:
+                    # layers unavailable -> fall back to the stock on-demand search
+                    seq, _cost, _pops = _native_route.ondemand_search(
+                        index.coords, srcs, dsts,
+                        float(J), float(boost_mult), float(budget),
+                        int(_FGX_NEIGHBOR_CAP),
+                        allowed=allowed, scoop=scoop_arr, tank_jumps=t,
+                        **grid_kw,
+                    )
+            elif ondemand:
                 seq, _cost, _pops = _native_route.ondemand_search(
                     index.coords, srcs, dsts,
                     float(J), float(boost_mult), float(budget),
@@ -2167,12 +2412,13 @@ def graph_route(
     # losers (sparsifier/cap overheads sank mid-tank). The on-demand engine has
     # full off-axis connectivity, so its win class should be WIDER -- raise
     # EDGIS_FGX_TANK_MAX to validate mid-tank before changing the default.
-    if (
+    _fg_eligible = (
         fullgraph
         and 1 <= int(tank_jumps) <= _FGX_TANK_MAX
-        and straight <= 35000.0
+        and straight <= _FGX_MAX_STRAIGHT_LY
         and _core_dist > _FGX_CORE_EXCL_LY
-    ):
+    )
+    if _fg_eligible:
         res = _fullgraph_solve(
             index,
             src,
@@ -2191,9 +2437,19 @@ def graph_route(
             tank_jumps,
             scoop_max_ls,
             _filter,
+            reach_by_r,
         )
         if res is not None:
             return res
+    # Oracle-only pod: the Oracle is the ONLY engine with the memory headroom
+    # here. If it did not return a route (ineligible class, guard bail, or a
+    # genuine miss), refuse rather than fall through to the DB-heavy corridor/beam
+    # pipeline below (which OOM-kills the small pod). The caller treats the 503 as
+    # "keep this route on the main cluster".
+    if _FGX_ORACLE_ONLY:
+        raise OracleDeclined(
+            "route not served by the oracle engine (ineligible or no route)"
+        )
 
     def _solve(
         flip: bool,
