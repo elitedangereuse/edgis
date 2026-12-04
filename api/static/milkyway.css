@@ -1034,13 +1034,29 @@ a:hover {
 
 /* ---- Easter egg: "red alert" theme -----------------------------------------
    Three clicks in a row on your logged-in CMDR name flip the whole blue/cyan
-   identity to red. One hue-rotate on the page catches EVERY blue (UI accents,
-   neutron markers, card labels) with the exact same shade variations, and
-   carries the guardian-obelisk background from cyan to red in the same pass.
-   Wired in index.html (toggles `redshift` on <html>, persisted in localStorage).
-   Filter the UI (<main>) and the obelisk (body::before) SEPARATELY, never their
-   shared ancestor <body>: a filter on an ancestor makes it the containing block for
-   the fixed obelisk, which then clips to <body>'s short height instead of the
-   viewport. body::before keeps its own base filter, with hue-rotate appended. */
-html.redshift main { filter: hue-rotate(158deg) saturate(1.2) brightness(0.82); }
-html.redshift body::before { filter: brightness(0.72) saturate(1.45) hue-rotate(158deg); }
+   identity to red, catching EVERY blue (UI accents, neutron markers, card labels)
+   and the guardian-obelisk background in one pass. Wired in index.html (toggles
+   `redshift` on <html>, persisted in localStorage).
+   DO NOT put a `filter` on <main>: a filter on an ancestor establishes a backdrop
+   root, which kills every descendant `backdrop-filter: blur` -- the glass panels and
+   menu stop blurring the galaxy behind them. Instead recolor the whole COMPOSITED
+   scene from the top with a fixed mix-blend overlay (body::after, pointer-events
+   none), so the blur beneath survives. See the overlay rule for why `hue` blend
+   (not hue-rotate). Not <body>'s own filter: that clips the fixed obelisk to
+   <body>'s height. */
+/* Recolor to red via mix-blend-mode: HUE, not hue-rotate. hue-rotate shifts EVERY
+   hue by a fixed angle, which flipped the warm stone walls toward cyan and desaturated
+   the central glow to grey. The `hue` blend keeps each pixel's OWN saturation and
+   luminance and only adopts the overlay's hue (red): the saturated cyan tech-glow ->
+   vivid red, the low-saturation brown walls -> a muted red that barely shifts (never
+   cyan), dark UI chrome stays dark. No `filter` on <main>, so the glass backdrop-filter
+   blur survives and the obelisk keeps its normal brightness (no more double-dimming). */
+html.redshift body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    pointer-events: none;
+    background: hsl(0, 100%, 50%);
+    mix-blend-mode: hue;
+}
