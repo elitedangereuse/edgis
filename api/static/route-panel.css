@@ -56,6 +56,22 @@
 #panel-route .summary-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center;
                    gap:8px 12px; margin:10px 0 4px; }
 #panel-route .sa-right { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+/* #179: live-progress controls. margin-right:auto pushes the group to the left
+   while .sa-right stays right-aligned (summary-actions is justify:flex-end), and
+   the row still has only .sa-right when not signed in to Frontier. */
+#panel-route .sa-left { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin-right:auto; }
+#panel-route #syncProgress { padding:.4rem .7rem; font-size:.8rem; }
+#panel-route #syncProgress svg { width:14px; height:14px; vertical-align:-2px; margin-right:2px; }
+#panel-route .autoprog { display:inline-flex; align-items:center; gap:5px; font-size:.8rem; color:var(--muted); cursor:pointer; user-select:none; }
+#panel-route .autoprog input { accent-color:var(--ok); width:14px; height:14px; margin:0; cursor:pointer; }
+#panel-route #progStatus { color:var(--muted); }
+#panel-route #progStatus b { color:var(--accent-white); font-weight:600; }
+/* The CMDR's current waypoint: a cyan left-accent + faint glow so it stands out
+   from both plain and done rows (done rows dim; this one must not). */
+#panel-route tr.at-cmdr > td { background:rgba(96,195,255,.10); }
+#panel-route tr.at-cmdr > td:first-child { box-shadow:inset 3px 0 0 var(--accent); }
+#panel-route tr.at-cmdr.done > td:not(.chk) { opacity:1; }            /* keep the current row readable even when ticked */
+#panel-route tr.at-cmdr .sys { color:var(--accent-white); font-weight:600; text-decoration:none; }
 #panel-route #exportBtn, #panel-route #copyRoute, #panel-route #shareRoute, #panel-route #reportIssue { padding:.4rem .7rem; font-size:.8rem; }
 #panel-route #copyRoute svg, #panel-route #exportBtn svg, #panel-route #shareRoute svg, #panel-route #reportIssue svg { width:14px; height:14px; vertical-align:-2px; margin-right:2px; }
 /* Export format picker sits next to the Export button in the actions row. */

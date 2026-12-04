@@ -583,6 +583,7 @@ const warnIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="
 // GitHub mark -- report an issue with the plotted itinerary (it opens a GitHub
 // issue, and the octocat reads universally where a "flag" does not).
 const reportIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></svg>`;
+const syncIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M8 3a5 5 0 1 0 4.546 2.914.5.5 0 0 1 .908-.417A6 6 0 1 1 8 2z"/><path d="M8 4.466V.534a.25.25 0 0 1 .41-.192l2.36 1.966c.12.1.12.284 0 .384L8.41 4.658A.25.25 0 0 1 8 4.466"/></svg>`;
 function copyText(text, btn) {
   navigator.clipboard.writeText(text).then(() => {
     const prev = btn.innerHTML; btn.innerHTML = '<span class="good" style="font-size:11px">Copied</span>';
@@ -1042,6 +1043,7 @@ async function loadStatus() {
     lastAccess = { st, me };
     renderAccessIndicator();
     const loggedIn = !!(me && me.authenticated);
+    capiAvailable = loggedIn;  // #179: enables the "Update progress" control in route results
     $("importCurrentShip").hidden = !loggedIn;
     if (loggedIn) {
       startPrefill = prefillFromCapi();
@@ -1462,6 +1464,85 @@ function doneBox(sys) {
     + `${doneSet.has(sys) ? " checked" : ""} title="Mark this system done" /></td>`;
 }
 
+// #179: auto-progress from the CMDR's live position. The same edgis-capi.php read
+// that prefills "from" reports the current system; we match it against the route
+// and tick every waypoint up to it (cumulative, never un-ticking a box the CMDR
+// ticked ahead by hand), highlight it, and name the jumps remaining. Pure
+// front-end, reusing the existing cAPI plumbing -- no backend change.
+let capiAvailable = false;      // set by loadStatus when signed in to Frontier
+const AUTOPROG_LS = "edgis_route_autoprogress";
+let progPollTimer = null;
+let lastProgIdx = -1;           // reset per route; drives "scroll into view on advance"
+function autoProgressOn() { return localStorage.getItem(AUTOPROG_LS) === "1"; }
+function normSys(s) { return (s || "").trim().toLowerCase(); }
+function progBoxes() { return [...$("out").querySelectorAll(".done-box")]; }
+// Tick boxes 0..idx (union with current ticks), mark idx as the CMDR's position.
+function markProgressTo(idx) {
+  const boxes = progBoxes();
+  let changed = false;
+  boxes.forEach((b, k) => {
+    const tr = b.closest("tr");
+    if (k <= idx && !b.checked) {
+      b.checked = true; doneSet.add(b.dataset.sys); tr && tr.classList.add("done"); changed = true;
+    }
+    tr && tr.classList.toggle("at-cmdr", k === idx);
+  });
+  if (changed) saveDone();
+  return changed;
+}
+async function syncProgressFromFrontier(opts = {}) {
+  if (!capiAvailable) return;
+  const auto = opts.auto === true;   // auto-poll / on-render: silent on failure
+  const btn = $("syncProgress"), status = $("progStatus");
+  if (btn && !auto) btn.disabled = true;
+  if (status && !auto) status.textContent = "Reading your position…";
+  try {
+    const d = await fetch(`${SITE_CAPI}?refresh=1`, { credentials: "include" })
+      .then(r => r.json()).catch(() => ({}));
+    const sys = d && d.system;
+    if (!sys) { if (status && !auto) status.textContent = "Frontier didn't answer. Try again shortly."; return; }
+    capiStart = d.system; updateFromRestore();   // keep the "current position" restore in sync
+    const boxes = progBoxes();
+    if (!boxes.length) return;
+    const idx = boxes.findIndex((b) => normSys(b.dataset.sys) === normSys(sys));
+    if (idx < 0) {
+      boxes.forEach((b) => { const tr = b.closest("tr"); tr && tr.classList.remove("at-cmdr"); });
+      if (status) status.innerHTML = `At <b>${escapeHtml(sys)}</b> (not on this route).`;
+      return;
+    }
+    markProgressTo(idx);
+    const left = boxes.length - 1 - idx;
+    if (status) {
+      status.innerHTML = left <= 0
+        ? `Arrived at <b>${escapeHtml(sys)}</b> ✓`
+        : `At <b>${escapeHtml(sys)}</b> · ${left} jump${left === 1 ? "" : "s"} left`;
+    }
+    // Only scroll when the position ADVANCED, so a background poll never yanks
+    // the page while the CMDR is reading it.
+    if (idx !== lastProgIdx) {
+      lastProgIdx = idx;
+      const tr = boxes[idx].closest("tr");
+      tr && tr.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+    if (left <= 0) stopProgressPoll();   // journey done
+  } finally {
+    if (btn && !auto) btn.disabled = false;
+  }
+}
+function startProgressPoll() {
+  stopProgressPoll();
+  // Gentle cadence: Frontier's journal lags live play and ?refresh is
+  // rate-limited server-side, so ~90s is plenty and polls only while visible.
+  progPollTimer = setInterval(() => {
+    if (document.visibilityState === "visible") syncProgressFromFrontier({ auto: true });
+  }, 90000);
+}
+function stopProgressPoll() { if (progPollTimer) { clearInterval(progPollTimer); progPollTimer = null; } }
+// Pause polling when the tab is hidden; a fresh read on return catches up.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && progPollTimer) syncProgressFromFrontier({ auto: true });
+});
+
 // The departure system as row #0 (like spansh): jumped from source is 0, "left"
 // is the straight-line distance to the destination.
 function sourceRow(r, hasFuel, tankMax) {
@@ -1495,6 +1576,7 @@ function renderRoute(r) {
     (e) => r === lastOurs || e.dataset.plot === String(plotSeq)) : [];
   lastOurs = r;
   loadDone();
+  lastProgIdx = -1;   // #179: fresh route -> scroll to the CMDR position on first sync
   let header, rows;
   const riskMap = fuelRisks(r);
   // Per-leg fuel (fuel_in_tank after the jump) is present when a ship was
@@ -1545,6 +1627,11 @@ function renderRoute(r) {
     ${r.fuel ? `<div class="fuelbar">${fuelVerdict(r.fuel, r)}</div>` : ""}
     ${injectSummary(r)}
     <div class="summary-actions">
+      ${capiAvailable ? `<div class="sa-left">
+        <button id="syncProgress" class="ghost" title="Tick off the waypoints you've already reached, from your current position in Frontier">${syncIconSvg} Update progress</button>
+        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier about every 90s while this tab is open)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto</label>
+        <span id="progStatus" class="tiny"></span>
+      </div>` : ""}
       <div class="sa-right">
         <span class="export-group">
           <select id="exportFmt" title="Export format" aria-label="Export format">
@@ -1575,6 +1662,12 @@ function renderRoute(r) {
     void tbl.offsetWidth;
     tbl.classList.add("is-refreshing");
     setTimeout(() => tbl.classList.remove("is-refreshing"), 500);
+  }
+  // #179: when signed in to Frontier, mark progress from the CMDR's current
+  // position on render (silent), and resume auto-polling if it was left on.
+  if (capiAvailable) {
+    syncProgressFromFrontier({ auto: true });
+    if (autoProgressOn()) startProgressPoll(); else stopProgressPoll();
   }
 }
 
@@ -1840,6 +1933,8 @@ $("out").addEventListener("click", (e) => {
   if (exportBtn && lastOurs) { downloadRoute(exportFmt); return; }
   const report = e.target.closest("#reportIssue");
   if (report && lastQuery) { openReport(); return; }
+  const sync = e.target.closest("#syncProgress");   // #179: pull progress from Frontier now
+  if (sync) { syncProgressFromFrontier(); return; }
   const qCancel = e.target.closest("#qCancel");
   if (qCancel) { clearQueueRetry(); _queueAttempts = 0; $("out").innerHTML = `<div class="msg">Plotting cancelled.</div>`; $("go").disabled = false; }
 });
@@ -1866,6 +1961,12 @@ $("out").addEventListener("change", (e) => {
   if (fmt) {
     exportFmt = fmt.value === "csv" ? "csv" : "json";
     localStorage.setItem("edgis_route_export_fmt", exportFmt);
+    return;
+  }
+  const auto = e.target.closest("#autoProgress");   // #179: keep-ticking toggle
+  if (auto) {
+    localStorage.setItem(AUTOPROG_LS, auto.checked ? "1" : "0");
+    if (auto.checked) { syncProgressFromFrontier(); startProgressPoll(); } else stopProgressPoll();
   }
 });
 
