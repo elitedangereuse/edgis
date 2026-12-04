@@ -1514,14 +1514,25 @@ async function syncProgressFromFrontier(opts = {}) {
     }
     markProgressTo(idx);
     const left = boxes.length - 1 - idx;
+    const nextSys = left > 0 ? boxes[idx + 1].dataset.sys : null;
+    const advanced = idx !== lastProgIdx;
     if (status) {
-      status.innerHTML = left <= 0
-        ? `Arrived at <b>${escapeHtml(sys)}</b> ✓`
-        : `At <b>${escapeHtml(sys)}</b> · ${left} jump${left === 1 ? "" : "s"} left`;
+      status.innerHTML = nextSys
+        ? `At <b>${escapeHtml(sys)}</b> → next <button type="button" class="nextcopy" data-copy="${escapeHtml(nextSys)}" title="Copy, then paste into the galaxy-map search in game">${escapeHtml(nextSys)}</button> · ${left} jump${left === 1 ? "" : "s"} left`
+        : `Arrived at <b>${escapeHtml(sys)}</b> ✓`;
+    }
+    // Copy the next hop so the CMDR pastes it straight into the galaxy-map
+    // search: always on a manual click (a user gesture = reliable), and
+    // best-effort when a poll detects a FRESH arrival (not the initial render,
+    // which must not clobber the clipboard on page load). The visible chip above
+    // is the guaranteed one-click fallback if the browser blocks a background write.
+    const freshArrival = advanced && lastProgIdx >= 0;
+    if (nextSys && (!auto || freshArrival) && navigator.clipboard) {
+      navigator.clipboard.writeText(nextSys).catch(() => {});
     }
     // Only scroll when the position ADVANCED, so a background poll never yanks
     // the page while the CMDR is reading it.
-    if (idx !== lastProgIdx) {
+    if (advanced) {
       lastProgIdx = idx;
       const tr = boxes[idx].closest("tr");
       tr && tr.scrollIntoView({ block: "center", behavior: "smooth" });

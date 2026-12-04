@@ -66,6 +66,10 @@
 #panel-route .autoprog input { accent-color:var(--ok); width:14px; height:14px; margin:0; cursor:pointer; }
 #panel-route #progStatus { color:var(--muted); }
 #panel-route #progStatus b { color:var(--accent-white); font-weight:600; }
+/* The next-hop chip: click to copy, then paste into the in-game galaxy map. */
+#panel-route .nextcopy { font:inherit; color:var(--accent); font-weight:600; cursor:pointer;
+    background:rgba(96,195,255,.10); border:1px solid var(--line); border-radius:.4rem; padding:.05rem .4rem; }
+#panel-route .nextcopy:hover { background:rgba(96,195,255,.18); }
 /* The CMDR's current waypoint: a cyan left-accent + faint glow so it stands out
    from both plain and done rows (done rows dim; this one must not). */
 #panel-route tr.at-cmdr > td { background:rgba(96,195,255,.10); }
