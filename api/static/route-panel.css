@@ -363,7 +363,6 @@
   margin-top:-16px; pointer-events:auto;
   border-radius:50%; background:#0d141c; border:1px solid var(--line); color:var(--accent); cursor:pointer; padding:0; }
 #panel-route .swapio-btn:hover { border-color:var(--accent); background:rgba(18,148,214,.12); }
-#panel-route .swapio-btn .swap-ico { transform:rotate(90deg); }   /* fields stack vertically */
 /* Report issue is low-frequency: quieter than Export/Copy/Share. */
 #panel-route #reportIssue.quiet { color:var(--muted); font-size:.74rem; padding:.3rem .55rem; opacity:.85; }
 #panel-route #reportIssue.quiet:hover { opacity:1; color:var(--text); }
@@ -468,16 +467,25 @@
 /* Jumps is the hero: a larger number, with the neutron/regular split as a quiet
    sub-line. align-items:end on the grid keeps every column's label on one baseline. */
 #panel-route .stat-hero b { font-size:30px; line-height:1; }
-#panel-route .stat-sub { font-style:normal; color:var(--muted); font-size:11px; margin-top:2px; white-space:nowrap; }
+#panel-route .stat-sub { font-style:normal; color:var(--muted); font-size:11px; margin-top:2px; }
 #panel-route .cmp-head { grid-column:1 / -1; font-size:13px; margin-top:10px; }
 #panel-route .statrow.small .stat b { font-size:14px; }
 #panel-route .statrow.small .stat span { font-size:10px; }
 #panel-route .stat.best b { color:var(--neutron); }
 #panel-route .stat b .unit { font-size:.6em; font-weight:400; color:var(--muted); }
 @media (max-width:560px) {
-  #panel-route .statgrid, #panel-route .statgrid.cols-4 { grid-template-columns:repeat(3, 1fr); }
-  #panel-route .stat span { white-space:normal; }  /* narrow 3-up columns: let labels wrap again */
+  /* 3 short stats fit 3-up at reduced gap; keep labels on one line (smaller) so
+     the row doesn't go ragged with "solve time" wrapping while others don't. */
+  #panel-route .statgrid, #panel-route .statgrid.cols-4 { grid-template-columns:repeat(3, 1fr); column-gap:12px; }
+  #panel-route .stat b { font-size:18px; }
   #panel-route .stat-hero b { font-size:24px; }
+  #panel-route .stat span { font-size:10px; letter-spacing:.3px; }
+  #panel-route .stat-sub { font-size:10px; }
+}
+@media (max-width:360px) {
+  /* Very narrow: hero jumps full-width on its own, distance + solve below. */
+  #panel-route .statgrid, #panel-route .statgrid.cols-4 { grid-template-columns:repeat(2, 1fr); }
+  #panel-route .stat-hero { grid-column:1 / -1; }
 }
 
 /* Jump range set by the selected ship: read-only, readable, marked as derived. */
