@@ -1955,6 +1955,9 @@ async function compareGalaxy() {
   } finally { $("cmpGalaxy").classList.remove("querying"); updateCompareButton(); setBusy(false); }
 }
 
+// The EDGIS hero mark with the same staggered blade reveal the header logo uses
+// (.is-searching pulses blink-1/2/3 one after another), for the heavy-load notice.
+const edgisMarkSvg = `<svg class="q-mark is-searching" viewBox="0 0 32 32" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><g stroke-width="15.476"><path class="blink-1" d="m-6.3646e-4 1.5181 10.933 18.936 2.0917-4.0833-1.6164-1.5115z" fill="#eaf3ff"/><path class="blink-2" d="m14.964 30.847 9.2409-19.817-4.5445 0.62868-0.31107 2.191z" fill="#eaf3ff"/><path class="blink-3" d="m32.001 4.5817-21.866 6e-7 2.4904 3.8531 2.1172-0.64411z" fill="#eaf3ff"/></g></svg>`;
 // Frontend plotting queue: on a 429 (server shed the solve under heavy load)
 // show the user their place in line and auto-retry, rather than failing. A
 // manual plot resets the attempt counter; the countdown's auto-retry is plot(true).
@@ -2021,7 +2024,7 @@ async function plot(isRetry = false) {
       }
       const pos = Number(d.position) || 0;
       let left = Math.max(3, Number(d.retry_after) || 10);
-      const render = () => { $("out").innerHTML = `<div class="msg warn"><img src="/static/edgislogo.svg" alt="" class="q-logo" /> <b>Heavy load right now.</b> You're in the plotting queue${pos ? ` (about ${pos} ahead of you)` : ""}. Retrying in ${left}s… <button type="button" class="linkbtn" id="qCancel">cancel</button></div>`; };
+      const render = () => { $("out").innerHTML = `<div class="msg warn queue">${edgisMarkSvg}<span class="q-text"><b>Heavy load.</b> You're in the plotting queue${pos ? ` (≈${pos} ahead)` : ""}. Retrying in ${left}s…</span><button type="button" class="linkbtn" id="qCancel">cancel</button></div>`; };
       render();
       clearQueueRetry();
       _queueTimer = setInterval(() => { if (--left <= 0) { clearQueueRetry(); plot(true); } else render(); }, 1000);

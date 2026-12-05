@@ -148,8 +148,18 @@
 #panel-route button#go.warming { opacity:.8; cursor:progress; }
 #panel-route button#go.warming .go-logo { animation:gospin 2.6s linear infinite; transform-origin:47% 38%; }
 @keyframes gospin { to { transform:rotate(-360deg); } }
-/* Heavy-load / plotting-queue message: spin the EDGIS mark instead of an hourglass (#168). */
-#panel-route .q-logo { width:14px; height:14px; vertical-align:-2px; animation:gospin 2.6s linear infinite; transform-origin:47% 38%; }
+/* Heavy-load / plotting-queue notice (#168): the EDGIS mark reveals its three
+   blades one after another (same stagger as the hero logo), and the whole line
+   stays on one row -- icon | message (shrinks) | cancel. */
+#panel-route .msg.queue { display:flex; align-items:center; gap:10px; flex-wrap:nowrap; }
+#panel-route .msg.queue .q-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#panel-route .msg.queue #qCancel { flex:none; }
+#panel-route .q-mark { width:22px; height:22px; flex:none; }
+#panel-route .q-mark .blink-1, #panel-route .q-mark .blink-2, #panel-route .q-mark .blink-3 { opacity:0; }
+#panel-route .q-mark.is-searching .blink-1 { animation:qblink 1s both infinite; }
+#panel-route .q-mark.is-searching .blink-2 { animation:qblink 1s both infinite; animation-delay:.333s; }
+#panel-route .q-mark.is-searching .blink-3 { animation:qblink 1s both infinite; animation-delay:.666s; }
+@keyframes qblink { 0%,100% { opacity:1; } 50% { opacity:0; } }
 /* "New version getting ready" line + bar under the actions while warming up. */
 #panel-route .warm-note { margin-top:.6rem; font-size:.8rem; color:var(--muted); }
 #panel-route .warm-note[hidden] { display:none; }
