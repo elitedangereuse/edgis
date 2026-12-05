@@ -1471,6 +1471,7 @@ function doneBox(sys) {
 // front-end, reusing the existing cAPI plumbing -- no backend change.
 let capiAvailable = false;      // set by loadStatus when signed in to Frontier
 const AUTOPROG_LS = "edgis_route_autoprogress";
+const AUTOCOPY_LS = "edgis_route_autocopy";
 const AUTO_SECTION_LS = "edgis_route_automation_open";
 let progPollTimer = null;
 let lastProgIdx = -1;           // reset per route; drives "scroll into view on advance"
@@ -1478,6 +1479,9 @@ let lastAdvanceAt = 0;          // ms of the last waypoint advance; drives the i
 // On by default: an unset preference counts as enabled, so signed-in commanders
 // get live progress without opting in. Explicitly toggling off persists "0".
 function autoProgressOn() { return (localStorage.getItem(AUTOPROG_LS) ?? "1") === "1"; }
+// Auto-copy the next system to the clipboard. On by default (opt-out): commanders
+// who drive the game from an EDMC plugin (e.g. NeutronDancer) can turn it off.
+function autoCopyOn() { return (localStorage.getItem(AUTOCOPY_LS) ?? "1") === "1"; }
 // The collapsible Automation section remembers open/closed (default open).
 function autoSectionOpen() { return (localStorage.getItem(AUTO_SECTION_LS) ?? "1") === "1"; }
 function normSys(s) { return (s || "").trim().toLowerCase(); }
@@ -1533,7 +1537,7 @@ async function syncProgressFromFrontier(opts = {}) {
     // regains focus (i.e. when the CMDR alt-tabs back to read it). Manual clicks
     // flush immediately (already focused). The chip stays as a one-click fallback.
     const freshArrival = advanced && lastProgIdx >= 0;
-    if (nextSys && (!auto || freshArrival)) armNextCopy(nextSys);
+    if (nextSys && autoCopyOn() && (!auto || freshArrival)) armNextCopy(nextSys);
     // Only scroll when the position ADVANCED, so a background poll never yanks
     // the page while the CMDR is reading it.
     if (advanced) {
@@ -1715,11 +1719,12 @@ function renderRoute(r) {
         <button id="reportIssue" class="ghost" title="Report an issue with this itinerary (opens a pre-filled GitHub issue)">${reportIconSvg} Report issue</button>
       </div>
     </div>
-    ${capiAvailable ? `<details class="automation" id="automationBox"${autoSectionOpen() ? " open" : ""}>
-      <summary>Automation <span class="tiny automation-hint">live progress from Frontier</span></summary>
+    ${capiAvailable ? `<details class="shiprow automation" id="automationBox"${autoSectionOpen() ? " open" : ""}>
+      <summary>Automation <span class="automation-hint">· live progress from Frontier</span></summary>
       <div class="automation-body">
         <button id="syncProgress" class="ghost" title="Tick off the waypoints you've already reached, from your current position in Frontier">${syncIconSvg} Update progress</button>
-        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier every 10s, even while you're in game)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto</label>
+        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier every 10s, even while you're in game)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto-progress</label>
+        <label class="autoprog" title="Copy the next system to your clipboard automatically (turn off if you use an EDMC plugin such as NeutronDancer)"><input type="checkbox" id="autoCopy"${autoCopyOn() ? " checked" : ""}> Auto-copy</label>
         <span id="progStatus" class="tiny"></span>
       </div>
     </details>` : ""}
@@ -2047,6 +2052,12 @@ $("out").addEventListener("change", (e) => {
   if (auto) {
     localStorage.setItem(AUTOPROG_LS, auto.checked ? "1" : "0");
     if (auto.checked) { syncProgressFromFrontier(); startProgressPoll(); } else stopProgressPoll();
+    return;
+  }
+  const acopy = e.target.closest("#autoCopy");   // #179: clipboard opt-out (e.g. NeutronDancer users)
+  if (acopy) {
+    localStorage.setItem(AUTOCOPY_LS, acopy.checked ? "1" : "0");
+    if (!acopy.checked) pendingCopySys = null;   // drop any queued write
   }
 });
 
