@@ -1494,6 +1494,7 @@ function markProgressTo(idx) {
 }
 async function syncProgressFromFrontier(opts = {}) {
   if (!capiAvailable) return;
+  _lastProgSyncAt = Date.now();      // debounces the focus/visibilitychange re-reads
   const auto = opts.auto === true;   // auto-poll / on-render: silent on failure
   const btn = $("syncProgress"), status = $("progStatus");
   if (btn && !auto) btn.disabled = true;
@@ -1569,15 +1570,24 @@ function flushNextCopy() {
   }).catch(() => {});
 }
 function armNextCopy(sys) { pendingCopySys = sys; flushNextCopy(); }   // try now, else on next focus
-// Flush on every focused moment so a next-system queued while the tab was hidden
-// (CMDR in-game) copies the instant they alt-tab back. Cheap: no-ops when nothing
-// is pending or the write already succeeded.
-window.addEventListener("focus", flushNextCopy);
-// Pause polling when hidden; on return, re-read position (catches a jump made
-// while away) and flush any pending copy now that we're focused again.
+// Re-read the position whenever the CMDR returns to the tab. The `focus` event is
+// the reliable signal across browsers: Firefox keeps a page "visible" when a
+// FULLSCREEN game covers the window (it only hides on tab-switch / minimize), so
+// `visibilitychange` can't be relied on for alt-tab-to-game -- but `focus` always
+// fires. Debounced so focus + visibilitychange (which can both fire on a tab
+// switch) don't double-read.
+let _lastProgSyncAt = 0;
+function reReadOnReturn() {
+  if (!progPollTimer || document.visibilityState !== "visible") return;
+  if (Date.now() - _lastProgSyncAt < 5000) return;   // a poll/sync just ran; skip
+  syncProgressFromFrontier({ auto: true });
+}
+// On any focused moment: re-read progress AND flush a next-system queued while the
+// tab was hidden (CMDR in-game), so it copies the instant they alt-tab back.
+window.addEventListener("focus", () => { reReadOnReturn(); flushNextCopy(); });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
-  if (progPollTimer) syncProgressFromFrontier({ auto: true });
+  reReadOnReturn();
   flushNextCopy();
 });
 
