@@ -56,11 +56,20 @@
 #panel-route .summary-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center;
                    gap:8px 12px; margin:10px 0 4px; }
 #panel-route .sa-right { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
-/* #179: live-progress controls in their own collapsible section below the action
-   buttons, so the Export/Share/Report row stays uncluttered. Reuses the .shiprow
-   disclosure style (uppercase accent summary + default triangle) for consistency. */
+/* Boxed disclosure style shared by "Ship & options" and "Automation": a bordered
+   card with a rotating caret. `details.collapse` (element+class) outranks the plain
+   `.shiprow summary` rule so it overrides it wherever both classes are present. */
+#panel-route details.collapse { margin:10px 0 2px; border:1px solid var(--line); border-radius:.6rem;
+     background:rgba(255,255,255,.02); padding:.3rem .75rem; }
+#panel-route details.collapse > summary { cursor:pointer; padding:.3rem 0; font-size:.82rem; color:var(--text);
+     list-style:none; user-select:none; text-transform:none; letter-spacing:normal; }
+#panel-route details.collapse > summary::-webkit-details-marker { display:none; }
+#panel-route details.collapse > summary::before { content:"\25B8"; color:var(--muted); font-size:.75rem;
+     display:inline-block; margin-right:8px; transition:transform .15s ease; }
+#panel-route details.collapse[open] > summary::before { transform:rotate(90deg); }
+/* #179: automation controls below the action buttons, uncluttering Export/Share/Report. */
 #panel-route .automation-hint { color:var(--muted); font-weight:400; }
-#panel-route .automation-body { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin:8px 0 2px; }
+#panel-route .automation-body { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin-top:.4rem; }
 #panel-route #syncProgress { padding:.4rem .7rem; font-size:.8rem; }
 #panel-route #syncProgress svg { width:14px; height:14px; vertical-align:-2px; margin-right:2px; }
 #panel-route .autoprog { display:inline-flex; align-items:center; gap:5px; font-size:.8rem; color:var(--muted); cursor:pointer; user-select:none; }

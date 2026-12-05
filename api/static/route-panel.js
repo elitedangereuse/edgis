@@ -1719,7 +1719,7 @@ function renderRoute(r) {
         <button id="reportIssue" class="ghost" title="Report an issue with this itinerary (opens a pre-filled GitHub issue)">${reportIconSvg} Report issue</button>
       </div>
     </div>
-    ${capiAvailable ? `<details class="shiprow automation" id="automationBox"${autoSectionOpen() ? " open" : ""}>
+    ${capiAvailable ? `<details class="collapse automation" id="automationBox"${autoSectionOpen() ? " open" : ""}>
       <summary>Automation <span class="automation-hint">· live progress from Frontier</span></summary>
       <div class="automation-body">
         <button id="syncProgress" class="ghost" title="Tick off the waypoints you've already reached, from your current position in Frontier">${syncIconSvg} Update progress</button>
