@@ -1547,13 +1547,15 @@ async function syncProgressFromFrontier(opts = {}) {
 }
 function startProgressPoll() {
   stopProgressPoll();
-  // Poll every 60s regardless of tab visibility: keep ticking off waypoints while
+  // Poll every 10s regardless of tab visibility: keep ticking off waypoints while
   // the CMDR is in-game (tab hidden) so progress is already current the instant
-  // they glance back -- no click needed. Safe on load: Frontier's journal lags and
-  // ?refresh is rate-limited server-side (background timers are also throttled to
-  // ~1/min by the browser, which matches this cadence). Clipboard writes can't fire
-  // while hidden, so the next system stays armed and flushes on return (see focus).
-  progPollTimer = setInterval(() => syncProgressFromFrontier({ auto: true }), 60000);
+  // they glance back -- no click needed. Frontier's journal lags and ?refresh is
+  // rate-limited server-side, so a tight cadence just picks up each server refresh
+  // promptly (background tabs may be throttled slower by the browser; the focus
+  // re-read on return catches up either way). Clipboard writes can't fire while
+  // hidden, so the next system stays armed and flushes on return (see focus). The
+  // poll stops itself on arrival (left <= 0 in syncProgressFromFrontier).
+  progPollTimer = setInterval(() => syncProgressFromFrontier({ auto: true }), 10000);
 }
 function stopProgressPoll() { if (progPollTimer) { clearInterval(progPollTimer); progPollTimer = null; } }
 
@@ -1703,7 +1705,7 @@ function renderRoute(r) {
       <summary>Automation <span class="tiny automation-hint">live progress from Frontier</span></summary>
       <div class="automation-body">
         <button id="syncProgress" class="ghost" title="Tick off the waypoints you've already reached, from your current position in Frontier">${syncIconSvg} Update progress</button>
-        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier every 60s, even while you're in game)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto</label>
+        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier every 10s, even while you're in game)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto</label>
         <span id="progStatus" class="tiny"></span>
       </div>
     </details>` : ""}
