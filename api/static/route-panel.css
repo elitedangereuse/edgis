@@ -355,11 +355,13 @@
 #panel-route .opt-field--cargo .opt-input { border-color:rgba(18,148,214,.5); background:rgba(18,148,214,.1);
   font-weight:600; padding-right:1.7rem; }
 #panel-route .opt-label { display:inline-flex; align-items:center; gap:6px; }
-/* Swap From/To: a round icon button centred between the two stacked fields (its
-   conventional home), instead of in the plot-action row. */
-#panel-route .swapio { display:flex; justify-content:center; margin:-2px 0; }
+/* Swap From/To: a round icon button that FLOATS over the gap between the two
+   stacked fields (its conventional home). The container is zero-height so the
+   button doesn't claim a row and push From/To apart; only the button takes clicks. */
+#panel-route .swapio { display:flex; justify-content:center; height:0; margin:-6px 0; position:relative; z-index:3; pointer-events:none; }
 #panel-route .swapio-btn { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px;
-  border-radius:50%; background:rgba(8,13,18,.6); border:1px solid var(--line); color:var(--accent); cursor:pointer; padding:0; }
+  margin-top:-16px; pointer-events:auto;
+  border-radius:50%; background:#0d141c; border:1px solid var(--line); color:var(--accent); cursor:pointer; padding:0; }
 #panel-route .swapio-btn:hover { border-color:var(--accent); background:rgba(18,148,214,.12); }
 #panel-route .swapio-btn .swap-ico { transform:rotate(90deg); }   /* fields stack vertically */
 /* Report issue is low-frequency: quieter than Export/Copy/Share. */
@@ -460,7 +462,7 @@
 /* Equal columns + top-aligned so the big numbers sit on one line regardless of how
    many lines each label wraps to ("JUMPS" vs "NEUTRON JUMPS"). */
 #panel-route .statgrid { display:grid; grid-template-columns:repeat(3, auto); justify-content:space-between;
-        column-gap:24px; row-gap:10px; margin:20px 0 8px; align-items:end; }
+        column-gap:24px; row-gap:10px; margin:20px 0 8px; align-items:baseline; }
 #panel-route .statgrid.cols-4 { grid-template-columns:repeat(4, auto); }
 #panel-route .statgrid #cmpOut, #panel-route .statgrid .statrow { display:contents; }
 /* Jumps is the hero: a larger number, with the neutron/regular split as a quiet
