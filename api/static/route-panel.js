@@ -1709,7 +1709,7 @@ function renderRoute(r) {
       <div class="sa-right">
         <span class="export-group">
           <select id="exportFmt" title="Export format" aria-label="Export format">
-            <option value="json"${exportFmt === "json" ? " selected" : ""}>spansh (Galaxy) JSON</option>
+            <option value="json"${exportFmt === "json" ? " selected" : ""}>JSON</option>
             <option value="csv"${exportFmt === "csv" ? " selected" : ""}>CSV</option>
           </select>
           <button id="exportBtn" class="ghost" title="Download this route in the selected format">${downloadIconSvg} Export</button>
