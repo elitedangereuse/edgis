@@ -1726,7 +1726,7 @@ function renderRoute(r) {
   }).join("");
   rows = sourceRow(r, hasFuel, tankMax) + rows;
   $("out").innerHTML = `
-    <div class="statgrid">
+    <div class="statgrid cols-${visibleStatCols().length}">
       <div class="statrow" data-cmp>${statCells({
         jumps: r.total_jumps, neutron: r.neutron_jumps, regular: r.bridge_jumps,
         ly: r.total_distance_ly, eff: r.efficiency, solve: r.solve_ms })}</div>
@@ -1745,7 +1745,7 @@ function renderRoute(r) {
         </span>
         <button id="copyRoute" class="ghost" title="Copy the route systems, one per line">${copyIconSvg} Copy route</button>
         <button id="shareRoute" class="ghost" title="Copy a link that reproduces this route">${shareIconSvg} Share</button>
-        <button id="reportIssue" class="ghost" title="Report an issue with this itinerary (opens a pre-filled GitHub issue)">${reportIconSvg} Report issue</button>
+        <button id="reportIssue" class="ghost quiet" title="Report an issue with this itinerary (opens a pre-filled GitHub issue)">${reportIconSvg} Report issue</button>
       </div>
     </div>
     ${capiAvailable ? `<details class="collapse automation" id="automationBox"${autoSectionOpen() ? " open" : ""}>
@@ -1807,22 +1807,28 @@ function cmpLine(id, seq) {
 // Neutron jumps has none: more boosts is not better in itself. Labels name the
 // quantity; a unit sits with its number, smaller (`unit`), "%" tight to it.
 const unit = (u) => `<span class="unit">${u}</span>`;
+// Jumps is the hero (big); the neutron/regular split folds into a sub-line under
+// it instead of two extra columns. Efficiency is a dev-only metric (demoted).
+// Solve time stays: stream viewers specifically call it out.
 const STAT_COLS = [
-  { k: "jumps", label: "jumps", better: "min", show: (v) => fmt(v) },
-  { k: "neutron", label: "neutron jumps", better: null, show: (v) => fmt(v) },
-  { k: "regular", label: "regular jumps", better: "min", show: (v) => fmt(v) },
+  { k: "jumps", label: "jumps", better: "min", hero: true, show: (v) => fmt(v),
+    sub: (a) => (a.neutron != null && a.regular != null) ? `${fmt(a.neutron)} neutron · ${fmt(a.regular)} regular` : "" },
   { k: "ly", label: "distance", better: "min", show: (v) => `${fmt(v)} ${unit("LY")}`, round: 1 },
-  { k: "eff", label: "efficiency", better: "max", show: (v) => `${fmt(v * 100, 1)}${unit("%")}`, round: 3 },
   { k: "solve", label: "solve time", better: "min", show: (v) => v >= 1000 ? `${fmt(v / 1000, 1)} ${unit("s")}` : `${fmt(v, 0)} ${unit("ms")}` },
+  { k: "eff", label: "efficiency", better: "max", dev: true, show: (v) => `${fmt(v * 100, 1)}${unit("%")}`, round: 3 },
 ];
+const visibleStatCols = () => STAT_COLS.filter((c) => !c.dev || isDevMode());
 function statCells(v) {
-  return STAT_COLS.map((c) => {
+  return visibleStatCols().map((c) => {
     const val = v[c.k];
+    const subTxt = c.sub ? c.sub(v) : "";
+    const sub = subTxt ? `<em class="stat-sub">${subTxt}</em>` : "";
+    const cls = `stat${c.hero ? " stat-hero" : ""}`;
     if (val == null || !Number.isFinite(Number(val))) {
-      return `<div class="stat"><b>–</b><span>${c.label}</span></div>`;
+      return `<div class="${cls}"><b>–</b><span>${c.label}</span>${sub}</div>`;
     }
     const n = c.round != null ? Number(Number(val).toFixed(c.round)) : Number(val);
-    return `<div class="stat" data-k="${c.k}" data-v="${n}"><b>${c.show(val)}</b><span>${c.label}</span></div>`;
+    return `<div class="${cls}" data-k="${c.k}" data-v="${n}"><b>${c.show(val, v)}</b><span>${c.label}</span>${sub}</div>`;
   }).join("");
 }
 function highlightBest() {

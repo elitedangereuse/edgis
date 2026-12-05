@@ -355,6 +355,16 @@
 #panel-route .opt-field--cargo .opt-input { border-color:rgba(18,148,214,.5); background:rgba(18,148,214,.1);
   font-weight:600; padding-right:1.7rem; }
 #panel-route .opt-label { display:inline-flex; align-items:center; gap:6px; }
+/* Swap From/To: a round icon button centred between the two stacked fields (its
+   conventional home), instead of in the plot-action row. */
+#panel-route .swapio { display:flex; justify-content:center; margin:-2px 0; }
+#panel-route .swapio-btn { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px;
+  border-radius:50%; background:rgba(8,13,18,.6); border:1px solid var(--line); color:var(--accent); cursor:pointer; padding:0; }
+#panel-route .swapio-btn:hover { border-color:var(--accent); background:rgba(18,148,214,.12); }
+#panel-route .swapio-btn .swap-ico { transform:rotate(90deg); }   /* fields stack vertically */
+/* Report issue is low-frequency: quieter than Export/Copy/Share. */
+#panel-route #reportIssue.quiet { color:var(--muted); font-size:.74rem; padding:.3rem .55rem; opacity:.85; }
+#panel-route #reportIssue.quiet:hover { opacity:1; color:var(--text); }
 /* FSD-injection icon dropdown: a small listbox (native <select> can't show the
    per-grade synthesis icons). Trigger button matches .opt-input; the popup floats. */
 #panel-route .iselect { position:relative; }
@@ -449,17 +459,23 @@
    up; spansh rows are the same cells, smaller. The best value per column is blue. */
 /* Equal columns + top-aligned so the big numbers sit on one line regardless of how
    many lines each label wraps to ("JUMPS" vs "NEUTRON JUMPS"). */
-#panel-route .statgrid { display:grid; grid-template-columns:repeat(6, auto); justify-content:space-between;
-        column-gap:24px; row-gap:10px; margin:20px 0 8px; align-items:start; }
+#panel-route .statgrid { display:grid; grid-template-columns:repeat(3, auto); justify-content:space-between;
+        column-gap:24px; row-gap:10px; margin:20px 0 8px; align-items:end; }
+#panel-route .statgrid.cols-4 { grid-template-columns:repeat(4, auto); }
 #panel-route .statgrid #cmpOut, #panel-route .statgrid .statrow { display:contents; }
+/* Jumps is the hero: a larger number, with the neutron/regular split as a quiet
+   sub-line. align-items:end on the grid keeps every column's label on one baseline. */
+#panel-route .stat-hero b { font-size:30px; line-height:1; }
+#panel-route .stat-sub { font-style:normal; color:var(--muted); font-size:11px; margin-top:2px; white-space:nowrap; }
 #panel-route .cmp-head { grid-column:1 / -1; font-size:13px; margin-top:10px; }
 #panel-route .statrow.small .stat b { font-size:14px; }
 #panel-route .statrow.small .stat span { font-size:10px; }
 #panel-route .stat.best b { color:var(--neutron); }
 #panel-route .stat b .unit { font-size:.6em; font-weight:400; color:var(--muted); }
 @media (max-width:560px) {
-  #panel-route .statgrid { grid-template-columns:repeat(3, 1fr); }
+  #panel-route .statgrid, #panel-route .statgrid.cols-4 { grid-template-columns:repeat(3, 1fr); }
   #panel-route .stat span { white-space:normal; }  /* narrow 3-up columns: let labels wrap again */
+  #panel-route .stat-hero b { font-size:24px; }
 }
 
 /* Jump range set by the selected ship: read-only, readable, marked as derived. */

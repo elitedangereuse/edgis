@@ -288,6 +288,11 @@
                       title="Restore your current system from Frontier (only this field changes)"></button>
               <div id="fromHint" class="sys-hint tiny" hidden></div>
             </div>
+            <div class="swapio">
+              <button id="swapFromTo" class="swapio-btn" type="button" title="Swap From and To (and re-plot)" aria-label="Swap From and To">
+                <svg class="swap-ico" xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M20 8H5M9 4 5 8l4 4M4 16h15M15 12l4 4-4 4"/></svg>
+              </button>
+            </div>
             <div class="flex flex-col gap-2">
               <label for="to" class="text-sm font-semibold flex items-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" style="color:#1294d6" viewBox="0 0 2.6461 2.1167"><g fill-rule="evenodd" stroke-width=".26458"><path d="m-0.0023 1.0583a0.13229 0.13229 0 0 1 0.13229-0.13229h1.7973l-0.56806-0.5678a0.13246 0.13246 0 1 1 0.18732-0.18732l0.79375 0.79375a0.13229 0.13229 0 0 1 0 0.18732l-0.79375 0.79375a0.13246 0.13246 0 0 1-0.18732-0.18732l0.56806-0.5678h-1.7973a0.13229 0.13229 0 0 1-0.13229-0.13229"/><path d="m2.5112 6.6e-6a0.13229 0.13229 0 0 1 0.13229 0.13229v1.8521a0.13229 0.13229 0 0 1-0.26458 0v-1.8521a0.13229 0.13229 0 0 1 0.13229-0.13229"/></g></svg> To</label>
               <div class="sys-field">
@@ -379,10 +384,6 @@
               </button>
               <button id="cmpGalaxy" class="ghost" disabled title="Import a ship and plot a route, then compare to spansh's fuel-aware Galaxy (exact) Plotter">
                 <img class="cmp-logo" src="/static/assets/spansh.png" alt="" /> vs spansh
-              </button>
-              <button id="swapFromTo" class="ghost" type="button" title="Swap departure and arrival (and re-plot)">
-                <svg class="swap-ico" xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M20 8H5M9 4 5 8l4 4M4 16h15M15 12l4 4-4 4"/></svg>
-                Swap
               </button>
             </div>
             <div id="warmNote" class="warm-note" hidden>
