@@ -1544,11 +1544,13 @@ async function syncProgressFromFrontier(opts = {}) {
 }
 function startProgressPoll() {
   stopProgressPoll();
-  // Gentle cadence: Frontier's journal lags live play and ?refresh is
-  // rate-limited server-side, so ~60s is plenty and polls only while visible.
-  progPollTimer = setInterval(() => {
-    if (document.visibilityState === "visible") syncProgressFromFrontier({ auto: true });
-  }, 60000);
+  // Poll every 60s regardless of tab visibility: keep ticking off waypoints while
+  // the CMDR is in-game (tab hidden) so progress is already current the instant
+  // they glance back -- no click needed. Safe on load: Frontier's journal lags and
+  // ?refresh is rate-limited server-side (background timers are also throttled to
+  // ~1/min by the browser, which matches this cadence). Clipboard writes can't fire
+  // while hidden, so the next system stays armed and flushes on return (see focus).
+  progPollTimer = setInterval(() => syncProgressFromFrontier({ auto: true }), 60000);
 }
 function stopProgressPoll() { if (progPollTimer) { clearInterval(progPollTimer); progPollTimer = null; } }
 
@@ -1590,6 +1592,12 @@ document.addEventListener("visibilitychange", () => {
   reReadOnReturn();
   flushNextCopy();
 });
+// Firefox needs a real user gesture to write the clipboard (focus is not enough),
+// so also flush on the CMDR's first click/keypress after returning -- capture
+// phase so the pending copy lands before any explicit copy action overrides it.
+// No-ops once nothing is pending.
+window.addEventListener("pointerdown", flushNextCopy, true);
+window.addEventListener("keydown", flushNextCopy, true);
 
 // The departure system as row #0 (like spansh): jumped from source is 0, "left"
 // is the straight-line distance to the destination.
@@ -1677,7 +1685,7 @@ function renderRoute(r) {
     <div class="summary-actions">
       ${capiAvailable ? `<div class="sa-left">
         <button id="syncProgress" class="ghost" title="Tick off the waypoints you've already reached, from your current position in Frontier">${syncIconSvg} Update progress</button>
-        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier about every 60s while this tab is open)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto</label>
+        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier every 60s, even while you're in game)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto</label>
         <span id="progStatus" class="tiny"></span>
       </div>` : ""}
       <div class="sa-right">
