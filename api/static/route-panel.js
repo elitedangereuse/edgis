@@ -1474,6 +1474,7 @@ const AUTOPROG_LS = "edgis_route_autoprogress";
 const AUTO_SECTION_LS = "edgis_route_automation_open";
 let progPollTimer = null;
 let lastProgIdx = -1;           // reset per route; drives "scroll into view on advance"
+let lastAdvanceAt = 0;          // ms of the last waypoint advance; drives the idle-stop
 // On by default: an unset preference counts as enabled, so signed-in commanders
 // get live progress without opting in. Explicitly toggling off persists "0".
 function autoProgressOn() { return (localStorage.getItem(AUTOPROG_LS) ?? "1") === "1"; }
@@ -1536,17 +1537,21 @@ async function syncProgressFromFrontier(opts = {}) {
     // Only scroll when the position ADVANCED, so a background poll never yanks
     // the page while the CMDR is reading it.
     if (advanced) {
+      lastAdvanceAt = Date.now();   // fresh progress -> reset the idle-stop clock
       lastProgIdx = idx;
       const tr = boxes[idx].closest("tr");
       tr && tr.scrollIntoView({ block: "center", behavior: "smooth" });
     }
-    if (left <= 0) stopProgressPoll();   // journey done
+    if (left <= 0) stopProgressPoll();                       // journey done
+    else if (!auto && autoProgressOn() && !progPollTimer) startProgressPoll();  // manual click resumes an idle-stopped poll
   } finally {
     if (btn && !auto) btn.disabled = false;
   }
 }
+const IDLE_STOP_MS = 20 * 60 * 1000;   // stop polling after 20 min with no waypoint advance
 function startProgressPoll() {
   stopProgressPoll();
+  lastAdvanceAt = Date.now();   // (re)start the idle-stop clock
   // Poll every 10s regardless of tab visibility: keep ticking off waypoints while
   // the CMDR is in-game (tab hidden) so progress is already current the instant
   // they glance back -- no click needed. Frontier's journal lags and ?refresh is
@@ -1554,8 +1559,17 @@ function startProgressPoll() {
   // promptly (background tabs may be throttled slower by the browser; the focus
   // re-read on return catches up either way). Clipboard writes can't fire while
   // hidden, so the next system stays armed and flushes on return (see focus). The
-  // poll stops itself on arrival (left <= 0 in syncProgressFromFrontier).
-  progPollTimer = setInterval(() => syncProgressFromFrontier({ auto: true }), 10000);
+  // poll stops itself on arrival (left <= 0 in syncProgressFromFrontier) and after
+  // IDLE_STOP_MS with no advance (parked / AFK) -- a manual Update resumes it.
+  progPollTimer = setInterval(() => {
+    if (Date.now() - lastAdvanceAt > IDLE_STOP_MS) {
+      stopProgressPoll();
+      const st = $("progStatus");
+      if (st) st.innerHTML = `Paused (no movement for 20 min). Click <b>Update progress</b> to resume.`;
+      return;
+    }
+    syncProgressFromFrontier({ auto: true });
+  }, 10000);
 }
 function stopProgressPoll() { if (progPollTimer) { clearInterval(progPollTimer); progPollTimer = null; } }
 
