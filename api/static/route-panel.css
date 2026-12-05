@@ -329,25 +329,27 @@
 #panel-route .injectbar { margin:8px 0 2px; font-size:13px; color:var(--text); display:flex; flex-direction:column; gap:4px; align-items:flex-start; }
 #panel-route .injectbar svg.inject { color:#c495f6; vertical-align:-2px; margin-right:2px; }
 #panel-route .injectbar .injectmats { color:var(--muted); font-size:12px; }
-/* FSD-injection grade picker: a radio group so each in-game synthesis icon
-   (1/2/3 bars, button-icon blue) sits inline with its label instead of looking
-   bolted onto a native <select> (which can't show icons). */
-#panel-route .inject-radios { display:flex; flex-direction:column; gap:4px; }
-#panel-route .inj-opt { display:flex; align-items:center; gap:7px; cursor:pointer;
-  padding:5px 9px; border:1px solid rgba(255,255,255,.1); border-radius:8px;
-  font-size:13px; color:var(--text); }
-#panel-route .inj-opt:hover { background:rgba(255,255,255,.04); }
-#panel-route .inj-opt input { accent-color:#1294d6; margin:0; width:14px; height:14px; flex:none; }
-#panel-route .inj-opt img { height:15px; width:auto; }
-#panel-route .inj-opt .inj-txt { white-space:nowrap; }
-#panel-route .inj-opt .inj-txt small { color:var(--muted); font-size:11px; }
-#panel-route .inj-opt:has(input:checked) { border-color:#1294d6; background:rgba(18,148,214,.12); }
-/* Options layout: the three short controls stack in one column, the taller FSD
-   radio group sits beside them, so the row stays balanced and wraps on narrow. */
-#panel-route .route-opts { display:flex; flex-wrap:wrap; gap:16px 24px; align-items:flex-start; }
-#panel-route .opts-short { display:flex; flex-direction:column; gap:12px; flex:1 1 220px; min-width:200px; }
-#panel-route .opt-field { display:flex; flex-direction:column; gap:6px; }
-#panel-route .opts-inject { display:flex; flex-direction:column; gap:12px; flex:1 1 220px; min-width:200px; }
+/* Options: a uniform two-column grid of label + control fields (FSD injection is
+   now a dropdown like the rest). Inputs get a semi-opaque dark fill so they stay
+   readable over the busy nebula backdrop. */
+#panel-route .route-opts { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:14px 20px; align-items:start; }
+@media (max-width:520px) { #panel-route .route-opts { grid-template-columns:1fr; } }
+#panel-route .opt-field { display:flex; flex-direction:column; gap:6px; min-width:0; }
+#panel-route .opt-field > label { font-size:12px; font-weight:600; color:var(--text); letter-spacing:.2px; }
+#panel-route .opt-field .opt-u { color:var(--muted); font-weight:400; }
+#panel-route .opt-input { width:100%; box-sizing:border-box; background:rgba(8,13,18,.6); color:var(--text);
+  border:1px solid var(--line); border-radius:8px; padding:.5rem .65rem; font-size:14px; font-family:inherit; }
+#panel-route .opt-input:hover { border-color:rgba(255,255,255,.22); }
+#panel-route .opt-input:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 2px rgba(18,148,214,.25); }
+#panel-route select.opt-input { cursor:pointer; }
+#panel-route .opt-hint { font-size:11px; color:var(--muted); }
+/* Cargo gets visual priority (it directly changes jump range): accent label +
+   tinted field + a unit chip inside the box. */
+#panel-route .opt-input-wrap { position:relative; display:flex; align-items:center; }
+#panel-route .opt-unit { position:absolute; right:.65rem; color:var(--muted); font-size:12px; pointer-events:none; }
+#panel-route .opt-field--cargo > label { color:var(--accent); }
+#panel-route .opt-field--cargo .opt-input { border-color:rgba(18,148,214,.5); background:rgba(18,148,214,.1);
+  font-weight:600; padding-right:1.7rem; }
 #panel-route .opt-label { display:inline-flex; align-items:center; gap:6px; }
 /* Option labels + an (i) info bubble; the long explainer lives in its hover/
    focus tooltip instead of a wall of text under the row. */

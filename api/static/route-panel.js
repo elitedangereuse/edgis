@@ -198,25 +198,22 @@ $("scoopLs").addEventListener("change", () =>
 // Opt-in FSD synthesis injection, used "when required" to cross gaps a normal
 // jump can't reach: 1 = off, 1.25/1.5/2 = basic/standard/premium.
 const INJECT_MULT = "edgis_route_inject";
-const injectRadios = () => document.querySelectorAll('input[name="injectMult"]');
+const injectSelect = () => document.getElementById("injectSelect");
 const injectMult = () => {
-  const el = document.querySelector('input[name="injectMult"]:checked');
+  const el = injectSelect();
   const v = el ? Number(el.value) || 1 : 1;
   return v >= 1 && v <= 2 ? v : 1;
 };
-// Check the radio matching ``v`` (falls back to Off); used on init + deep-link.
+// Select the option matching ``v`` (falls back to Off); used on init + deep-link.
 const setInjectMult = (v) => {
+  const el = injectSelect();
+  if (!el) return;
   const s = String(v);
-  let matched = false;
-  injectRadios().forEach((r) => { r.checked = r.value === s; matched ||= r.checked; });
-  if (!matched) {
-    const off = document.querySelector('input[name="injectMult"][value="1"]');
-    if (off) off.checked = true;
-  }
+  el.value = [...el.options].some((o) => o.value === s) ? s : "1";
 };
 setInjectMult(localStorage.getItem(INJECT_MULT) || "1");
-injectRadios().forEach((r) => r.addEventListener("change", () =>
-  localStorage.setItem(INJECT_MULT, String(injectMult()))));
+injectSelect() && injectSelect().addEventListener("change", () =>
+  localStorage.setItem(INJECT_MULT, String(injectMult())));
 
 // Friendly ship label from a SLEF loadout, shown on the Ship & fuel summary so
 // it's visible even when collapsed. Prefers the commander's ship name. The SLEF
