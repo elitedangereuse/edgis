@@ -1870,6 +1870,18 @@ function showSpanshMsg(el, html) {
 // fuel-aware Galaxy (exact) Plotter (the real competitor); without one we fall
 // back to the range-only Neutron Plotter, which needs no ship. Enabled once a
 // route has been plotted.
+// Dev-only UI. The spansh comparison is a maintainer bias-check (am I matching
+// spansh?), not an end-user feature, so it's hidden unless a dev cookie is set:
+// edgisdev=1, or the contraction experimental cookie the maintainer already uses.
+function isDevMode() {
+  const c = document.cookie || "";
+  return c.includes("edgisdev=1") || c.includes("contraction=true");
+}
+(function gateDevUI() {
+  if (isDevMode()) return;
+  const cmp = document.getElementById("cmpGalaxy");
+  if (cmp) cmp.hidden = true;
+})();
 function updateCompareButton() {
   const btn = $("cmpGalaxy"); if (!btn) return;
   btn.disabled = !lastQuery;
