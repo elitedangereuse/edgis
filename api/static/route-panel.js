@@ -1471,11 +1471,14 @@ function doneBox(sys) {
 // front-end, reusing the existing cAPI plumbing -- no backend change.
 let capiAvailable = false;      // set by loadStatus when signed in to Frontier
 const AUTOPROG_LS = "edgis_route_autoprogress";
+const AUTO_SECTION_LS = "edgis_route_automation_open";
 let progPollTimer = null;
 let lastProgIdx = -1;           // reset per route; drives "scroll into view on advance"
 // On by default: an unset preference counts as enabled, so signed-in commanders
 // get live progress without opting in. Explicitly toggling off persists "0".
 function autoProgressOn() { return (localStorage.getItem(AUTOPROG_LS) ?? "1") === "1"; }
+// The collapsible Automation section remembers open/closed (default open).
+function autoSectionOpen() { return (localStorage.getItem(AUTO_SECTION_LS) ?? "1") === "1"; }
 function normSys(s) { return (s || "").trim().toLowerCase(); }
 function progBoxes() { return [...$("out").querySelectorAll(".done-box")]; }
 // Tick boxes 0..idx (union with current ticks), mark idx as the CMDR's position.
@@ -1683,11 +1686,6 @@ function renderRoute(r) {
     ${r.fuel ? `<div class="fuelbar">${fuelVerdict(r.fuel, r)}</div>` : ""}
     ${injectSummary(r)}
     <div class="summary-actions">
-      ${capiAvailable ? `<div class="sa-left">
-        <button id="syncProgress" class="ghost" title="Tick off the waypoints you've already reached, from your current position in Frontier">${syncIconSvg} Update progress</button>
-        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier every 60s, even while you're in game)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto</label>
-        <span id="progStatus" class="tiny"></span>
-      </div>` : ""}
       <div class="sa-right">
         <span class="export-group">
           <select id="exportFmt" title="Export format" aria-label="Export format">
@@ -1701,6 +1699,14 @@ function renderRoute(r) {
         <button id="reportIssue" class="ghost" title="Report an issue with this itinerary (opens a pre-filled GitHub issue)">${reportIconSvg} Report issue</button>
       </div>
     </div>
+    ${capiAvailable ? `<details class="automation" id="automationBox"${autoSectionOpen() ? " open" : ""}>
+      <summary>Automation <span class="tiny automation-hint">live progress from Frontier</span></summary>
+      <div class="automation-body">
+        <button id="syncProgress" class="ghost" title="Tick off the waypoints you've already reached, from your current position in Frontier">${syncIconSvg} Update progress</button>
+        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier every 60s, even while you're in game)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto</label>
+        <span id="progStatus" class="tiny"></span>
+      </div>
+    </details>` : ""}
     <div class="tablewrap result-table">
       <table class="responsive-table"><thead><tr>${header}</tr></thead>
       <tbody>${rows}</tbody></table>
@@ -1722,6 +1728,8 @@ function renderRoute(r) {
   // #179: when signed in to Frontier, mark progress from the CMDR's current
   // position on render (silent), and resume auto-polling if it was left on.
   if (capiAvailable) {
+    const autoBox = document.getElementById("automationBox");
+    if (autoBox) autoBox.addEventListener("toggle", () => localStorage.setItem(AUTO_SECTION_LS, autoBox.open ? "1" : "0"));
     syncProgressFromFrontier({ auto: true });
     if (autoProgressOn()) startProgressPoll(); else stopProgressPoll();
   }
