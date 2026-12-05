@@ -1580,7 +1580,17 @@ def _hfield_registry():
         for f in sorted(glob.glob(_os.path.join(_HFIELD_CACHE_DIR, "hfield_*_fullgalaxy_maxreach.npz"))):
             try:
                 z = np.load(f)
-                reg.append((np.asarray(z["dest"], np.float64), int(z["dst"]), float(z["J"]), f))
+                # Stamp (optional for legacy caches): the index content version + the
+                # [neutron, M-50, completion] layer sizes the field was built over. The
+                # hfield is POSITION-indexed, so it is only valid when the current index +
+                # layers have the SAME layout; without a matching stamp the cache is stale
+                # (e.g. the neutron index grew -> every position shifted) and must not slice.
+                ver = str(z["index_version"]) if "index_version" in z else None
+                lenN = int(z["lenN"]) if "lenN" in z else None
+                lenM = int(z["lenM"]) if "lenM" in z else None
+                lenC = int(z["lenC"]) if "lenC" in z else None
+                reg.append((np.asarray(z["dest"], np.float64), int(z["dst"]), float(z["J"]), f,
+                            ver, lenN, lenM, lenC))
                 z.close()
             except Exception:
                 continue
@@ -1591,17 +1601,30 @@ def _hfield_registry():
 
 
 def _cached_hfield_for_dest(dv):
-    """(dst_node, path) of the cached hub nearest this destination within the match
-    radius, else None. Coords match only gates the attempt; the dst-node equality check
-    at slice time is the real correctness gate."""
+    """(dst_node, cache_J, path, index_version, lenN, lenM, lenC) of the cached hub
+    nearest this destination within the match radius, else None. Coords match only
+    gates the attempt; the caller verifies the index-version + layer-size stamp (the
+    real correctness gate) before slicing, since the field is position-indexed."""
     if not _HFIELD_CACHE_DIR:
         return None
     best = None
-    for dest_xyz, dst_node, cache_j, path in _hfield_registry():
+    for dest_xyz, dst_node, cache_j, path, ver, lenN, lenM, lenC in _hfield_registry():
         d2 = float(((dest_xyz - dv) ** 2).sum())
         if d2 <= _HFIELD_MATCH_LY2 and (best is None or d2 < best[0]):
-            best = (d2, dst_node, cache_j, path)
-    return None if best is None else (best[1], best[2], best[3])
+            best = (d2, dst_node, cache_j, path, ver, lenN, lenM, lenC)
+    return None if best is None else best[1:]
+
+
+def hfield_cache_stamp(index, len_neutron, len_m, len_c) -> dict:
+    """npz keys that stamp a per-dest hfield cache with the EXACT index + layer
+    layout it was built over, so the loader (_oracle_backbone) can verify the
+    position indexing is still valid before slicing. Builders splat this into
+    ``np.savez`` next to hfield/dest/dst/J:  ``np.savez(path, hfield=hf, dest=dv,
+    dst=dst, J=J, **hfield_cache_stamp(index, lenN, lenM, lenC))``. The stamp
+    busts exactly when the neutron index regenerates (index.version digests the
+    id64s) or a layer changes size -- the staleness that shifted every position."""
+    return {"index_version": index.version, "lenN": int(len_neutron),
+            "lenM": int(len_m), "lenC": int(len_c)}
 
 
 def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, tank, reach_by_r=None):
@@ -1645,10 +1668,21 @@ def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t
     # P3: a cached per-dest hfield removes the per-route build, so the node guard (which
     # existed only to bound that build) relaxes for a matching hub; else the old cap holds.
     _cached = _cached_hfield_for_dest(dv)
-    # Usable iff the cache was built at >= the reach this search needs as an admissible
-    # floor (_Jeff = J_light under expanding reach, else the fixed J). The J=95 caches
-    # cover every ship, so expanding reach gets the cache slice too (no per-route build).
-    _use_cache = _cached is not None and float(_cached[1]) >= _Jeff - 1e-6
+    # Correctness gate: the field is POSITION-indexed, so it only applies when the
+    # current index + layers have the EXACT layout it was built over. A STAMPED cache
+    # (index content version + layer sizes) is gated on that stamp -- this catches a
+    # regenerated neutron index, the staleness that silently shifted every position.
+    # A LEGACY (unstamped) cache keeps the old behaviour: defer to the dst-node
+    # position check at slice time (no regression until caches are rebuilt stamped).
+    _has_stamp = _cached is not None and _cached[3] is not None
+    if _has_stamp:
+        _layout_ok = (_cached[3] == index.version and _cached[4] == len(index.coords)
+                      and _cached[5] == len(M) and _cached[6] == len(C))
+    else:
+        _layout_ok = _cached is not None
+    # Also require the cache reach >= the reach this search needs as an admissible floor
+    # (_Jeff = J_light under expanding reach, else the fixed J).
+    _use_cache = _layout_ok and float(_cached[1]) >= _Jeff - 1e-6
     _node_cap = _FGX_ORACLE_MAX_NODES_CACHED if _use_cache else _FGX_ORACLE_MAX_NODES
     if n_total > _node_cap:
         return None
