@@ -1544,10 +1544,10 @@ async function syncProgressFromFrontier(opts = {}) {
 function startProgressPoll() {
   stopProgressPoll();
   // Gentle cadence: Frontier's journal lags live play and ?refresh is
-  // rate-limited server-side, so ~90s is plenty and polls only while visible.
+  // rate-limited server-side, so ~60s is plenty and polls only while visible.
   progPollTimer = setInterval(() => {
     if (document.visibilityState === "visible") syncProgressFromFrontier({ auto: true });
-  }, 90000);
+  }, 60000);
 }
 function stopProgressPoll() { if (progPollTimer) { clearInterval(progPollTimer); progPollTimer = null; } }
 
@@ -1667,7 +1667,7 @@ function renderRoute(r) {
     <div class="summary-actions">
       ${capiAvailable ? `<div class="sa-left">
         <button id="syncProgress" class="ghost" title="Tick off the waypoints you've already reached, from your current position in Frontier">${syncIconSvg} Update progress</button>
-        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier about every 90s while this tab is open)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto</label>
+        <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier about every 60s while this tab is open)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto</label>
         <span id="progStatus" class="tiny"></span>
       </div>` : ""}
       <div class="sa-right">
