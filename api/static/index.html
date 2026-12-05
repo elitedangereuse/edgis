@@ -348,13 +348,20 @@
                       <option value="6">Caspian SCO (6x)</option>
                     </select>
                   </div>
-                  <div class="opt-field"><label for="injectSelect">FSD injection</label>
-                    <select id="injectSelect" class="opt-input" title="Allow FSD synthesis injection, used only when required to cross a gap a normal jump can't reach. The route uses the least grade that works per gap and lists what to synthesise. This sets the highest grade allowed. Off by default.">
-                      <option value="1">Off</option>
-                      <option value="1.25">Basic (+25%)</option>
-                      <option value="1.5">Standard (+50%)</option>
-                      <option value="2">Premium (+100%)</option>
-                    </select>
+                  <div class="opt-field"><label id="injectLabel">FSD injection</label>
+                    <div id="injectSelect" class="iselect" data-value="1" title="Allow FSD synthesis injection, used only when required to cross a gap a normal jump can't reach. The route uses the least grade that works per gap and lists what to synthesise. This sets the highest grade allowed. Off by default.">
+                      <button type="button" class="iselect-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="injectLabel">
+                        <img class="iselect-ico" src="/static/assets/synthesis/off.svg" alt="" />
+                        <span class="iselect-txt">Off</span>
+                        <svg class="iselect-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      </button>
+                      <ul class="iselect-list" role="listbox" aria-labelledby="injectLabel" hidden>
+                        <li class="iselect-opt" role="option" data-value="1" aria-selected="true"><img src="/static/assets/synthesis/off.svg" alt="" /><span class="iselect-lbl">Off</span></li>
+                        <li class="iselect-opt" role="option" data-value="1.25" aria-selected="false"><img src="/static/assets/synthesis/basic.svg" alt="" /><span class="iselect-lbl">Basic <small>+25%</small></span></li>
+                        <li class="iselect-opt" role="option" data-value="1.5" aria-selected="false"><img src="/static/assets/synthesis/standard.svg" alt="" /><span class="iselect-lbl">Standard <small>+50%</small></span></li>
+                        <li class="iselect-opt" role="option" data-value="2" aria-selected="false"><img src="/static/assets/synthesis/premium.svg" alt="" /><span class="iselect-lbl">Premium <small>+100%</small></span></li>
+                      </ul>
+                    </div>
                   </div>
                   <div class="opt-field"><label for="companionLs">Companion neutron boost <span class="opt-u">(Ls)</span></label>
                     <input id="companionLs" class="opt-input" type="number" min="0" max="2000" step="10" value="500" title="Supercharge off secondary (companion) neutron stars within this many light-seconds of arrival: supercruise to the companion, boost, carry on. 0 = main-star neutrons only. (Separate from refuelling at a companion scoopable, which the fuel layer handles.)" />

@@ -351,6 +351,25 @@
 #panel-route .opt-field--cargo .opt-input { border-color:rgba(18,148,214,.5); background:rgba(18,148,214,.1);
   font-weight:600; padding-right:1.7rem; }
 #panel-route .opt-label { display:inline-flex; align-items:center; gap:6px; }
+/* FSD-injection icon dropdown: a small listbox (native <select> can't show the
+   per-grade synthesis icons). Trigger button matches .opt-input; the popup floats. */
+#panel-route .iselect { position:relative; }
+#panel-route .iselect-btn { width:100%; box-sizing:border-box; display:flex; align-items:center; gap:8px;
+  background:rgba(8,13,18,.6); color:var(--text); border:1px solid var(--line); border-radius:8px;
+  padding:.5rem .65rem; font-size:14px; font-family:inherit; text-align:left; cursor:pointer; }
+#panel-route .iselect-btn:hover { border-color:rgba(255,255,255,.22); }
+#panel-route .iselect-btn:focus-visible { outline:none; border-color:var(--accent); box-shadow:0 0 0 2px rgba(18,148,214,.25); }
+#panel-route .iselect-ico { height:16px; width:auto; flex:none; }
+#panel-route .iselect-txt { flex:1 1 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#panel-route .iselect-txt small, #panel-route .iselect-lbl small { color:var(--muted); font-size:11px; margin-left:4px; }
+#panel-route .iselect-caret { width:12px; height:12px; flex:none; color:var(--muted); transition:transform .15s ease; }
+#panel-route .iselect-btn[aria-expanded="true"] .iselect-caret { transform:rotate(180deg); }
+#panel-route .iselect-list { position:absolute; left:0; right:0; top:calc(100% + 4px); z-index:40; margin:0; padding:4px;
+  list-style:none; background:#0d141c; border:1px solid var(--line); border-radius:8px; box-shadow:0 10px 26px rgba(0,0,0,.55); }
+#panel-route .iselect-opt { display:flex; align-items:center; gap:8px; padding:.45rem .5rem; border-radius:6px; cursor:pointer; font-size:14px; }
+#panel-route .iselect-opt img { height:16px; width:auto; flex:none; }
+#panel-route .iselect-opt:hover { background:rgba(255,255,255,.06); }
+#panel-route .iselect-opt[aria-selected="true"] { background:rgba(18,148,214,.16); }
 /* Option labels + an (i) info bubble; the long explainer lives in its hover/
    focus tooltip instead of a wall of text under the row. */
 #panel-route .opt-field[hidden] { display:none; }

@@ -201,19 +201,51 @@ const INJECT_MULT = "edgis_route_inject";
 const injectSelect = () => document.getElementById("injectSelect");
 const injectMult = () => {
   const el = injectSelect();
-  const v = el ? Number(el.value) || 1 : 1;
+  const v = el ? Number(el.dataset.value) || 1 : 1;
   return v >= 1 && v <= 2 ? v : 1;
 };
-// Select the option matching ``v`` (falls back to Off); used on init + deep-link.
+// Reflect value ``v`` in the custom icon dropdown: the trigger button's icon +
+// label, the aria-selected option, and the stored data-value. Falls back to Off.
+// Used on init, deep-link, option clicks and keyboard. (A native <select> can't
+// show per-option icons, so this is a small listbox over the synthesis-grade SVGs.)
 const setInjectMult = (v) => {
   const el = injectSelect();
   if (!el) return;
-  const s = String(v);
-  el.value = [...el.options].some((o) => o.value === s) ? s : "1";
+  const opts = [...el.querySelectorAll(".iselect-opt")];
+  const opt = opts.find((o) => o.dataset.value === String(v)) || opts.find((o) => o.dataset.value === "1");
+  if (!opt) return;
+  el.dataset.value = opt.dataset.value;
+  const btn = el.querySelector(".iselect-btn");
+  btn.querySelector(".iselect-ico").src = opt.querySelector("img").src;
+  btn.querySelector(".iselect-txt").innerHTML = opt.querySelector(".iselect-lbl").innerHTML;
+  opts.forEach((o) => o.setAttribute("aria-selected", o === opt ? "true" : "false"));
 };
+(function wireInjectDropdown() {
+  const el = injectSelect();
+  if (!el) return;
+  const btn = el.querySelector(".iselect-btn");
+  const list = el.querySelector(".iselect-list");
+  const setOpen = (o) => { list.hidden = !o; btn.setAttribute("aria-expanded", String(o)); };
+  const pick = (val) => { setInjectMult(val); localStorage.setItem(INJECT_MULT, String(injectMult())); };
+  btn.addEventListener("click", (e) => { e.preventDefault(); setOpen(list.hidden); });
+  list.addEventListener("click", (e) => {
+    const opt = e.target.closest(".iselect-opt");
+    if (!opt) return;
+    pick(opt.dataset.value); setOpen(false); btn.focus();
+  });
+  document.addEventListener("click", (e) => { if (!el.contains(e.target)) setOpen(false); });
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { setOpen(false); return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const opts = [...el.querySelectorAll(".iselect-opt")];
+      let i = opts.findIndex((o) => o.dataset.value === el.dataset.value);
+      i = (i + (e.key === "ArrowDown" ? 1 : -1) + opts.length) % opts.length;
+      pick(opts[i].dataset.value); setOpen(true);
+    }
+  });
+})();
 setInjectMult(localStorage.getItem(INJECT_MULT) || "1");
-injectSelect() && injectSelect().addEventListener("change", () =>
-  localStorage.setItem(INJECT_MULT, String(injectMult())));
 
 // Friendly ship label from a SLEF loadout, shown on the Ship & fuel summary so
 // it's visible even when collapsed. Prefers the commander's ship name. The SLEF
