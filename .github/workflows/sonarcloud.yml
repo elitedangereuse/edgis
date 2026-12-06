@@ -33,6 +33,15 @@ jobs:
       - name: Fetch EDTS submodule
         run: git submodule update --init --recursive
 
+      # The full-native port removed the Python search fallback, so the routing
+      # tests REQUIRE the compiled edgis_route kernel. Build it (ubuntu runners
+      # ship Rust) and drop the abi3 .so next to routing.py, exactly like build.sh.
+      - name: Build native route kernel (edgis_route)
+        run: |
+          cd rust/edgis_route
+          cargo build --release
+          cp target/release/libedgis_route.so ../../api/edgis_route.abi3.so
+
       - name: Run tests with coverage (generates coverage.xml)
         run: cd api && make test-with-coverage
 
