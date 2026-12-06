@@ -1759,13 +1759,15 @@ function renderRoute(r) {
         <span id="progStatus" class="tiny"></span>
       </div>
     </details>` : ""}
-    ${isDevMode() ? `<figure class="route-galaxy-wrap">
-      <figcaption class="route-galaxy-cap">Route across the galaxy <span class="tiny">top-down</span> <span class="route-galaxy-exp">experimental</span></figcaption>
-      <canvas class="route-galaxy" width="720" height="420" role="img" aria-label="This route plotted on a top-down view of the galaxy"></canvas>
-    </figure>` : ""}
-    <div class="tablewrap result-table">
-      <table class="responsive-table"><thead><tr>${header}</tr></thead>
-      <tbody>${rows}</tbody></table>
+    <div class="result-cols">
+      <div class="tablewrap result-table">
+        <table class="responsive-table"><thead><tr>${header}</tr></thead>
+        <tbody>${rows}</tbody></table>
+      </div>
+      ${isDevMode() ? `<aside class="route-galaxy-aside">
+        <div class="route-galaxy-cap">Route map <span class="route-galaxy-exp">experimental</span></div>
+        <canvas class="route-galaxy" width="560" height="800" role="img" aria-label="This route zoomed on a top-down view of the galaxy, start to destination"></canvas>
+      </aside>` : ""}
     </div>`;
   updateCompareButton();  // enable + set exact/neutron tooltip for the plotted route
   keepCmp.forEach((e) => $("cmpOut").appendChild(e));
@@ -1792,49 +1794,69 @@ function renderRoute(r) {
   if (isDevMode()) drawRouteGalaxy(r);   // #29 (staging/dev): route on a top-down galaxy slice
 }
 
-// #29 EXPERIMENT (dev cookie only): plot the whole route on a top-down view of the
-// galaxy -- the same coord->pixel map the galactic-hunt minimap uses (centered on
-// Sgr A*), over the ed3d galaxy heightmap. Legs carry x/z; done legs dim, neutron
-// boosts are brighter, Sol + destination are marked.
+// #29 EXPERIMENT (dev cookie only): the route on a top-down galaxy slice, ZOOMED to
+// the route, ROTATED so start->destination runs vertical (destination up), and
+// CROPPED to it. The ed3d heightmap and the waypoints share one galactic->canvas
+// affine (rotate about the start, scale to fit the rotated bbox, centre it), so the
+// backdrop lines up with the dots. Done legs dim; neutron boosts are brighter.
 function drawRouteGalaxy(r) {
   const cv = document.querySelector(".route-galaxy");
   if (!cv || !cv.getContext || !r || !Array.isArray(r.jumps)) return;
   const ctx = cv.getContext("2d");
   const W = cv.width, H = cv.height;
-  const SPAN = 104000, SCALE = W / SPAN;
-  const CORE = { x: 25.2, z: 25899.97 };          // Sagittarius A*
-  const toPx = (x, z) => ({ px: W / 2 + (x - CORE.x) * SCALE, py: H / 2 - (z - CORE.z) * SCALE });
+  const SPAN = 104000;                              // ly the heightmap spans
+  const CORE = { x: 25.2, z: 25899.97 };           // Sagittarius A* (heightmap centre)
   const legs = r.jumps.filter((j) => j && j.x != null && j.z != null);
   const sc = r.source_coords || {};
+  const start = (sc.x != null) ? { x: sc.x, z: sc.z } : (legs[0] || null);
+  const end = legs[legs.length - 1];
+  if (!start || !end) return;
+
+  // rotate so start->destination points "up" (+z), about the start point
+  const a = Math.atan2(end.x - start.x, end.z - start.z);
+  const ca = Math.cos(a), sa = Math.sin(a);
+  const rot = (x, z) => ({ rx: (x - start.x) * ca - (z - start.z) * sa,
+                           rz: (x - start.x) * sa + (z - start.z) * ca });
+  const all = [{ x: start.x, z: start.z }, ...legs].map((p) => rot(p.x, p.z));
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  all.forEach((p) => { minX = Math.min(minX, p.rx); maxX = Math.max(maxX, p.rx); minZ = Math.min(minZ, p.rz); maxZ = Math.max(maxZ, p.rz); });
+  const pad = 0.16;
+  const spanX = Math.max(maxX - minX, 600), spanZ = Math.max(maxZ - minZ, 600);
+  const zoom = Math.min(W / (spanX * (1 + 2 * pad)), H / (spanZ * (1 + 2 * pad)));
+  const rcx = (minX + maxX) / 2, rcz = (minZ + maxZ) / 2;   // rotated bbox centre -> canvas centre
+  // galactic (x,z) -> canvas: canvasX = A*x + C*z + E ; canvasY = B*x + D*z + F
+  const A = zoom * ca, B = -zoom * sa, C = -zoom * sa, D = -zoom * ca;
+  const E = W / 2 - zoom * (ca * start.x - sa * start.z) - zoom * rcx;
+  const F = H / 2 + zoom * (sa * start.x + ca * start.z) + zoom * rcz;
+  const px = (x, z) => ({ px: A * x + C * z + E, py: B * x + D * z + F });
+
   const img = new Image();
   img.onload = () => {
+    const iw = img.naturalWidth || 256, ih = img.naturalHeight || 256;
+    // image pixel (ix,iy) -> galactic: gx = A1*ix + B1 ; gz = A2*iy + B2
+    const A1 = SPAN / iw, B1 = CORE.x - SPAN / 2, A2 = -SPAN / ih, B2 = CORE.z + SPAN / 2;
     ctx.clearRect(0, 0, W, H);
-    ctx.globalAlpha = 0.9;
-    ctx.drawImage(img, 0, (H - W) / 2, W, W);      // cover (galaxy ~ square -> crop top/bottom)
-    ctx.globalAlpha = 1;
-    const pts = [];
-    if (sc.x != null) pts.push(toPx(sc.x, sc.z));
-    legs.forEach((j) => pts.push(toPx(j.x, j.z)));
-    if (pts.length > 1) {                          // the route path
-      ctx.beginPath(); ctx.moveTo(pts[0].px, pts[0].py);
-      pts.slice(1).forEach((p) => ctx.lineTo(p.px, p.py));
-      ctx.strokeStyle = "rgba(96,195,255,.85)"; ctx.lineWidth = 1.6; ctx.lineJoin = "round"; ctx.stroke();
-    }
-    legs.forEach((j, i) => {                        // waypoint dots
-      const p = toPx(j.x, j.z);
+    ctx.save();
+    // compose image -> canvas and blit the heightmap under the same transform as the dots
+    ctx.setTransform(A * A1, B * A1, C * A2, D * A2, A * B1 + C * B2 + E, B * B1 + D * B2 + F);
+    ctx.globalAlpha = 0.95; ctx.imageSmoothingEnabled = true; ctx.drawImage(img, 0, 0);
+    ctx.restore();
+    const pts = [px(start.x, start.z), ...legs.map((j) => px(j.x, j.z))];
+    ctx.beginPath(); ctx.moveTo(pts[0].px, pts[0].py);           // route path
+    pts.slice(1).forEach((p) => ctx.lineTo(p.px, p.py));
+    ctx.strokeStyle = "rgba(96,195,255,.9)"; ctx.lineWidth = 2; ctx.lineJoin = "round"; ctx.stroke();
+    legs.forEach((j, i) => {                                      // waypoint dots
+      const p = px(j.x, j.z);
       const name = j.system ?? (i === legs.length - 1 ? r.destination : null);
       const done = name && doneSet.has(name);
-      ctx.beginPath(); ctx.arc(p.px, p.py, j.neutron_star ? 2.6 : 1.7, 0, Math.PI * 2);
-      ctx.fillStyle = done ? "rgba(140,155,175,.55)" : (j.neutron_star ? "#60c3ff" : "#dbe9f7");
+      ctx.beginPath(); ctx.arc(p.px, p.py, j.neutron_star ? 4 : 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = done ? "rgba(140,155,175,.55)" : (j.neutron_star ? "#60c3ff" : "#eaf3ff");
       ctx.fill();
     });
-    const sol = toPx(0, 0);                         // Sol reference
-    ctx.beginPath(); ctx.arc(sol.px, sol.py, 3, 0, Math.PI * 2); ctx.fillStyle = "#ffd36b"; ctx.fill();
-    if (pts.length) {                              // start (cyan ring) + destination (orange)
-      const s = pts[0], d = pts[pts.length - 1];
-      ctx.beginPath(); ctx.arc(s.px, s.py, 4, 0, Math.PI * 2); ctx.strokeStyle = "#8fe3ff"; ctx.lineWidth = 1.6; ctx.stroke();
-      ctx.beginPath(); ctx.arc(d.px, d.py, 4.5, 0, Math.PI * 2); ctx.fillStyle = "#fa6d00"; ctx.fill();
-    }
+    const s = pts[0], d = pts[pts.length - 1];                   // start ring + destination
+    ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.arc(s.px, s.py, 7, 0, Math.PI * 2); ctx.strokeStyle = "#8fe3ff"; ctx.stroke();
+    ctx.beginPath(); ctx.arc(d.px, d.py, 7, 0, Math.PI * 2); ctx.fillStyle = "#fa6d00"; ctx.fill();
   };
   img.onerror = () => {};
   img.src = "/static/ed3d/textures/heightmap7.jpg";
