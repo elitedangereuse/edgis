@@ -373,16 +373,18 @@ function renderShipCard() {
   const fuel = d.FuelCapacity || {};
   const upTo = shipInfo.max_range_light > shipInfo.jump_range + 0.1
     ? `<br><span class="tiny">up to ${fmt(shipInfo.max_range_light, 1)} LY as fuel burns</span>` : "";
+  // Grouped by what belongs together: RANGE (jump + trip), DRIVE (FSD + guardian
+  // booster), FUEL (tank + scoop), then mass.
   const rows = [
     ["Jump range", `<b>${fmt(shipInfo.jump_range, 2)} LY</b> <span class="tiny">full tank</span>${upTo}`],
+    shipInfo.tank_range ? ["Trip range",
+      `${fmt(shipInfo.tank_range, 0)} LY <span class="tiny">on a full tank, no refuel</span>`] : null,
     ["FSD", `${escapeHtml(fsdLabel(fsd && fsd.Item) || "?")} · ${sc}x supercharge`
       + (eng ? `<br><span class="tiny">${escapeHtml(eng)}</span>` : "")],
     shipInfo.range_boost ? ["Guardian booster", `+${fmt(shipInfo.range_boost, 2)} LY`] : null,
     ["Fuel", `${fmt(fuel.Main || shipInfo.tank_size, 1)} t`
       + (fuel.Reserve ? ` <span class="tiny">+ ${fmt(fuel.Reserve, 2)} t reserve</span>` : "")
       + ` · ≈ ${fmt(shipInfo.tank_jumps)} jumps per tank`],
-    shipInfo.tank_range ? ["Trip range",
-      `${fmt(shipInfo.tank_range, 0)} LY <span class="tiny">on a full tank, no refuel</span>`] : null,
     ["Fuel scoop", shipInfo.has_scoop ? "fitted" : `<span class="bad">none: you can't refuel en route</span>`],
     ["Mass", `${fmt(d.UnladenMass, 1)} t unladen`
       + (d.CargoCapacity ? ` · cargo ${fmt(cargoTons())} / ${fmt(d.CargoCapacity)} t` : "")],
