@@ -71,14 +71,16 @@
 #panel-route .automation-hint { color:var(--muted); font-weight:400; }
 #panel-route .automation-body { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin-top:.4rem; }
 #panel-route #syncProgress { padding:.4rem .7rem; font-size:.8rem; }
-/* #29 (dev/staging): the top-down galaxy route map above the table. */
-#panel-route .route-galaxy-wrap { margin:16px 0 6px; text-align:center; }
-#panel-route .route-galaxy-cap { display:flex; align-items:center; justify-content:center; gap:8px; margin:0 0 6px;
-  color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.5px; }
+/* #29 (dev/staging): route map as a sticky right-hand column beside the table. */
+#panel-route .result-cols { display:flex; gap:16px; align-items:flex-start; }
+#panel-route .result-cols .tablewrap { flex:1 1 auto; min-width:0; }
+#panel-route .route-galaxy-aside { flex:0 0 240px; position:sticky; top:12px; }
+#panel-route .route-galaxy-cap { display:flex; align-items:center; gap:8px; margin:0 0 6px; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.5px; }
 #panel-route .route-galaxy-exp { padding:1px 7px; border:1px solid rgba(250,109,0,.5); border-radius:999px; color:#f6bd82; font-size:10px; letter-spacing:.06em; }
-#panel-route .route-galaxy { width:100%; max-width:560px; height:auto; display:block; margin:0 auto;
-  border:1px solid var(--line); border-radius:10px; background:#05070d;
-  box-shadow:0 0 0 1px rgba(134,183,215,.15), 0 0 24px rgba(20,44,78,.4); }
+#panel-route .route-galaxy { width:100%; height:auto; display:block; border:1px solid var(--line); border-radius:10px;
+  background:#05070d; box-shadow:0 0 0 1px rgba(134,183,215,.15), 0 0 24px rgba(20,44,78,.4); }
+@media (max-width:720px) { #panel-route .result-cols { flex-direction:column; }
+  #panel-route .route-galaxy-aside { position:static; flex:1 1 auto; width:100%; max-width:320px; align-self:center; } }
 #panel-route #syncProgress svg { width:14px; height:14px; vertical-align:-2px; margin-right:2px; }
 #panel-route .autoprog { display:inline-flex; align-items:center; gap:5px; font-size:.8rem; color:var(--muted); cursor:pointer; user-select:none; }
 #panel-route .autoprog input { accent-color:var(--ok); width:14px; height:14px; margin:0; cursor:pointer; }
