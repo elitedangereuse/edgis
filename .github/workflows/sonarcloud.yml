@@ -35,12 +35,17 @@ jobs:
 
       # The full-native port removed the Python search fallback, so the routing
       # tests REQUIRE the compiled edgis_route kernel. Build it (ubuntu runners
-      # ship Rust) and drop the abi3 .so next to routing.py, exactly like build.sh.
+      # ship Rust) and INSTALL the abi3 .so into site-packages so `import
+      # edgis_route` resolves regardless of pytest's cwd/sys.path. The import line
+      # verifies it loads (surfacing a real load error, which routing.py swallows).
       - name: Build native route kernel (edgis_route)
         run: |
           cd rust/edgis_route
           cargo build --release
+          SITE=$(python3 -c 'import site; print(site.getsitepackages()[0])')
+          cp target/release/libedgis_route.so "$SITE/edgis_route.abi3.so"
           cp target/release/libedgis_route.so ../../api/edgis_route.abi3.so
+          python3 -c "import edgis_route; print('kernel OK', edgis_route.__version__)"
 
       - name: Run tests with coverage (generates coverage.xml)
         run: cd api && make test-with-coverage
