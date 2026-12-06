@@ -1759,6 +1759,10 @@ function renderRoute(r) {
         <span id="progStatus" class="tiny"></span>
       </div>
     </details>` : ""}
+    ${isDevMode() ? `<figure class="route-galaxy-wrap">
+      <figcaption class="route-galaxy-cap">Route across the galaxy <span class="tiny">top-down</span> <span class="route-galaxy-exp">experimental</span></figcaption>
+      <canvas class="route-galaxy" width="720" height="420" role="img" aria-label="This route plotted on a top-down view of the galaxy"></canvas>
+    </figure>` : ""}
     <div class="tablewrap result-table">
       <table class="responsive-table"><thead><tr>${header}</tr></thead>
       <tbody>${rows}</tbody></table>
@@ -1785,6 +1789,55 @@ function renderRoute(r) {
     syncProgressFromFrontier({ auto: true });
     if (autoProgressOn()) startProgressPoll(); else stopProgressPoll();
   }
+  if (isDevMode()) drawRouteGalaxy(r);   // #29 (staging/dev): route on a top-down galaxy slice
+}
+
+// #29 EXPERIMENT (dev cookie only): plot the whole route on a top-down view of the
+// galaxy -- the same coord->pixel map the galactic-hunt minimap uses (centered on
+// Sgr A*), over the ed3d galaxy heightmap. Legs carry x/z; done legs dim, neutron
+// boosts are brighter, Sol + destination are marked.
+function drawRouteGalaxy(r) {
+  const cv = document.querySelector(".route-galaxy");
+  if (!cv || !cv.getContext || !r || !Array.isArray(r.jumps)) return;
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  const SPAN = 104000, SCALE = W / SPAN;
+  const CORE = { x: 25.2, z: 25899.97 };          // Sagittarius A*
+  const toPx = (x, z) => ({ px: W / 2 + (x - CORE.x) * SCALE, py: H / 2 - (z - CORE.z) * SCALE });
+  const legs = r.jumps.filter((j) => j && j.x != null && j.z != null);
+  const sc = r.source_coords || {};
+  const img = new Image();
+  img.onload = () => {
+    ctx.clearRect(0, 0, W, H);
+    ctx.globalAlpha = 0.9;
+    ctx.drawImage(img, 0, (H - W) / 2, W, W);      // cover (galaxy ~ square -> crop top/bottom)
+    ctx.globalAlpha = 1;
+    const pts = [];
+    if (sc.x != null) pts.push(toPx(sc.x, sc.z));
+    legs.forEach((j) => pts.push(toPx(j.x, j.z)));
+    if (pts.length > 1) {                          // the route path
+      ctx.beginPath(); ctx.moveTo(pts[0].px, pts[0].py);
+      pts.slice(1).forEach((p) => ctx.lineTo(p.px, p.py));
+      ctx.strokeStyle = "rgba(96,195,255,.85)"; ctx.lineWidth = 1.6; ctx.lineJoin = "round"; ctx.stroke();
+    }
+    legs.forEach((j, i) => {                        // waypoint dots
+      const p = toPx(j.x, j.z);
+      const name = j.system ?? (i === legs.length - 1 ? r.destination : null);
+      const done = name && doneSet.has(name);
+      ctx.beginPath(); ctx.arc(p.px, p.py, j.neutron_star ? 2.6 : 1.7, 0, Math.PI * 2);
+      ctx.fillStyle = done ? "rgba(140,155,175,.55)" : (j.neutron_star ? "#60c3ff" : "#dbe9f7");
+      ctx.fill();
+    });
+    const sol = toPx(0, 0);                         // Sol reference
+    ctx.beginPath(); ctx.arc(sol.px, sol.py, 3, 0, Math.PI * 2); ctx.fillStyle = "#ffd36b"; ctx.fill();
+    if (pts.length) {                              // start (cyan ring) + destination (orange)
+      const s = pts[0], d = pts[pts.length - 1];
+      ctx.beginPath(); ctx.arc(s.px, s.py, 4, 0, Math.PI * 2); ctx.strokeStyle = "#8fe3ff"; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.beginPath(); ctx.arc(d.px, d.py, 4.5, 0, Math.PI * 2); ctx.fillStyle = "#fa6d00"; ctx.fill();
+    }
+  };
+  img.onerror = () => {};
+  img.src = "/static/ed3d/textures/heightmap7.jpg";
 }
 
 // A dedicated line per spansh tool inside #cmpOut, so the Neutron and Galaxy
