@@ -1515,10 +1515,10 @@ function autoProgressOn() { return (localStorage.getItem(AUTOPROG_LS) ?? "1") ==
 function autoCopyOn() { return (localStorage.getItem(AUTOCOPY_LS) ?? "1") === "1"; }
 // The collapsible Automation section remembers open/closed (default open).
 function autoSectionOpen() { return (localStorage.getItem(AUTO_SECTION_LS) ?? "1") === "1"; }
-// #29 experimental route map: shown by default for dev/staging, opt-out from the
-// Automation section.
+// #29 experimental route map (beta): OPT-IN for everyone, off by default. Toggle
+// lives in the results summary-actions row ("Galaxy map"), persisted here.
 const ROUTEMAP_LS = "edgis_route_map";
-function mapOn() { return (localStorage.getItem(ROUTEMAP_LS) ?? "1") === "1"; }
+function mapOn() { return localStorage.getItem(ROUTEMAP_LS) === "1"; }
 // The CMDR's current waypoint index (the at-cmdr row), -1 when off-route / unknown;
 // drives the "you are here" marker and the travelled/remaining split on the map.
 let currentProgIdx = -1;
@@ -1750,6 +1750,7 @@ function renderRoute(r) {
     ${r.fuel ? `<div class="fuelbar">${fuelVerdict(r.fuel, r)}</div>` : ""}
     ${injectSummary(r)}
     <div class="summary-actions">
+      <label class="map-opt" title="Show an experimental top-down galaxy map beside the route (beta)"><input type="checkbox" id="routeMapToggle"${mapOn() ? " checked" : ""}> Galaxy map <span class="beta-pill">beta</span></label>
       <div class="sa-right">
         <span class="export-group">
           <select id="exportFmt" title="Export format" aria-label="Export format">
@@ -1769,7 +1770,6 @@ function renderRoute(r) {
         <button id="syncProgress" class="ghost" title="Tick off the waypoints you've already reached, from your current position in Frontier">${syncIconSvg} Update progress</button>
         <label class="autoprog" title="Keep ticking off waypoints as you jump (checks Frontier every 10s, even while you're in game)"><input type="checkbox" id="autoProgress"${autoProgressOn() ? " checked" : ""}> Auto-progress</label>
         <label class="autoprog" title="Copy the next system to your clipboard automatically (turn off if you use an EDMC plugin such as NeutronDancer)"><input type="checkbox" id="autoCopy"${autoCopyOn() ? " checked" : ""}> Auto-copy</label>
-        ${isDevMode() ? `<label class="autoprog" title="Show the experimental top-down galaxy map beside the route"><input type="checkbox" id="routeMapToggle"${mapOn() ? " checked" : ""}> Route map</label>` : ""}
         <span id="progStatus" class="tiny"></span>
       </div>
     </details>` : ""}
@@ -1778,7 +1778,7 @@ function renderRoute(r) {
         <table class="responsive-table"><thead><tr>${header}</tr></thead>
         <tbody>${rows}</tbody></table>
       </div>
-      ${isDevMode() && mapOn() ? routeGalaxyAsideHtml() : ""}
+      ${mapOn() ? routeGalaxyAsideHtml() : ""}
     </div>`;
   updateCompareButton();  // enable + set exact/neutron tooltip for the plotted route
   keepCmp.forEach((e) => $("cmpOut").appendChild(e));
@@ -1802,7 +1802,7 @@ function renderRoute(r) {
     syncProgressFromFrontier({ auto: true });
     if (autoProgressOn()) startProgressPoll(); else stopProgressPoll();
   }
-  if (isDevMode() && mapOn()) drawRouteGalaxy(r);   // #29 (staging/dev): route on a top-down galaxy slice
+  if (mapOn()) drawRouteGalaxy(r);   // #29: opt-in top-down galaxy slice (beta, off by default)
 }
 
 // #29: the experimental map's markup, shared by renderRoute and the opt-out toggle
