@@ -432,12 +432,19 @@ def require_entitlement(feature_key: str):
         feature = FEATURES[feature_key]
         provided = _extract_key(request)
         if is_public(feature):
-            # After public, auth isn't required; still label a provided key so
-            # the trace can attribute the request when one is sent.
+            # After public, auth isn't required, but still attribute the request
+            # for the trace. A provided key's label wins; otherwise fall back to
+            # the site-login CMDR name so a logged-in commander (who sent no key)
+            # shows as themselves instead of just "public". resolve_patron is
+            # free when the caller isn't logged in (no cookie -> None, no network)
+            # and cached per token otherwise.
+            patron = await _resolve_patron(request) or {}
             return {
                 "via": "public",
                 "feature": feature_key,
-                "caller": resolve_key_label(provided),
+                "caller": resolve_key_label(provided) or patron.get("name"),
+                "cmdr": patron.get("name"),
+                "tier": patron.get("tier"),
             }
         # Local key check first (no network); then the patron identity call.
         if _key_is_valid(provided):
