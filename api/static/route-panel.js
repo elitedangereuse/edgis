@@ -1541,7 +1541,7 @@ function markProgressTo(idx) {
   return changed;
 }
 // Redraw the experimental map after progress changes (done ticks, CMDR position).
-function refreshRouteGalaxy() { if (isDevMode() && mapOn() && lastOurs) drawRouteGalaxy(lastOurs); }
+function refreshRouteGalaxy() { if (mapOn() && lastOurs) drawRouteGalaxy(lastOurs); }
 async function syncProgressFromFrontier(opts = {}) {
   if (!capiAvailable) return;
   _lastProgSyncAt = Date.now();      // debounces the focus/visibilitychange re-reads
