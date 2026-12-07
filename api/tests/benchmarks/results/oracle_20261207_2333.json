@@ -1,0 +1,82 @@
+[
+ {
+  "frm": "Colonia",
+  "to": "Sagittarius A*",
+  "oracle": 26,
+  "oracle_t": 21.6,
+  "engine": "graph",
+  "oracle_err": null,
+  "corridor": 26,
+  "spansh": 25
+ },
+ {
+  "frm": "Cubeo",
+  "to": "Sagittarius A*",
+  "oracle": 63,
+  "oracle_t": 3.2,
+  "engine": "graph",
+  "oracle_err": null,
+  "corridor": 63,
+  "spansh": 63
+ },
+ {
+  "frm": "Beagle Point",
+  "to": "Colonia",
+  "oracle": 147,
+  "oracle_t": 29.7,
+  "engine": "graph",
+  "oracle_err": null,
+  "corridor": 147,
+  "spansh": 140
+ },
+ {
+  "frm": "Pru Aeb DA-H b11-0",
+  "to": "Synuefae AA-A h31",
+  "oracle": 75,
+  "oracle_t": 53.6,
+  "engine": "fullgraph-exp",
+  "oracle_err": null,
+  "corridor": 162,
+  "spansh": 78
+ },
+ {
+  "frm": "Sol",
+  "to": "Colonia",
+  "oracle": 53,
+  "oracle_t": 21.3,
+  "engine": "graph",
+  "oracle_err": null,
+  "corridor": 53,
+  "spansh": 53
+ },
+ {
+  "frm": "Bishan",
+  "to": "Praae Aick AS-B d13-0",
+  "oracle": 145,
+  "oracle_t": 111.6,
+  "engine": "fullgraph-exp",
+  "oracle_err": null,
+  "corridor": 178,
+  "spansh": 146
+ },
+ {
+  "frm": "Celaeno",
+  "to": "Sagittarius A*",
+  "oracle": 64,
+  "oracle_t": 1.8,
+  "engine": "graph",
+  "oracle_err": null,
+  "corridor": 64,
+  "spansh": 62
+ },
+ {
+  "frm": "Celaeno",
+  "to": "Colonia",
+  "oracle": 53,
+  "oracle_t": 21.9,
+  "engine": "graph",
+  "oracle_err": null,
+  "corridor": 53,
+  "spansh": 53
+ }
+]
