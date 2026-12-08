@@ -2117,7 +2117,7 @@ function renderPlotPhase() {
   const s = Math.floor((Date.now() - _plotStart) / 1000);
   let ph = _PLOT_PHASES[0];
   for (const p of _PLOT_PHASES) if (s >= p.at) ph = p;
-  $("out").innerHTML = `<div class="msg plotting">${edgisMarkSvg}<span class="plot-phase">${ph.text}</span>${s >= 3 ? `<span class="plot-elapsed">${s}s</span>` : ""}</div>`;
+  $("out").innerHTML = `<div class="msg plotting"><span class="plot-phase">${ph.text}</span>${s >= 3 ? `<span class="plot-elapsed">${s}s</span>` : ""}</div>`;
 }
 function startPlotPhases() { _plotStart = Date.now(); renderPlotPhase(); clearInterval(_plotTimer); _plotTimer = setInterval(renderPlotPhase, 1000); }
 function stopPlotPhases() { if (_plotTimer) { clearInterval(_plotTimer); _plotTimer = null; } }
