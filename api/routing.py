@@ -1555,79 +1555,7 @@ def _tube_mask(coords: np.ndarray, a: np.ndarray, b: np.ndarray, tube: float) ->
     return out
 
 
-_HFIELD_CACHE_DIR = _os.environ.get("EDGIS_HFIELD_CACHE_DIR") or (
-    _os.path.dirname(_ORACLE_MLAYER_PATH) if _ORACLE_MLAYER_PATH else "")
-# Relaxed node cap when a precomputed per-dest hfield is available (no per-route
-# backward_min_jumps build to bound -> the guard that capped build cost can lift).
-_FGX_ORACLE_MAX_NODES_CACHED = int(_os.environ.get("EDGIS_FGX_ORACLE_MAX_NODES_CACHED") or "900000")
-# #24: expanding fuel reach (reach_by_r) in the Oracle search. Gated, OFF by default.
-_FGX_EXPANDING_REACH = _os.environ.get("EDGIS_FGX_EXPANDING_REACH") == "1"
-# Max ly^2 between a route destination and a cached hub for the cache to apply.
-_HFIELD_MATCH_LY2 = float(_os.environ.get("EDGIS_HFIELD_MATCH_LY") or "50.0") ** 2
-_hfield_registry_cache = None
-
-
-def _hfield_registry():
-    """[(dest_xyz, dst_node, path)] for cached max-reach per-dest full-galaxy hfields,
-    built over the same [neutron, M-50, completion] index order as the route tube. Reads
-    only the tiny dest/dst arrays (not the ~156MB field) so building the registry is cheap."""
-    global _hfield_registry_cache
-    if _hfield_registry_cache is not None:
-        return _hfield_registry_cache
-    reg = []
-    try:
-        import glob
-        for f in sorted(glob.glob(_os.path.join(_HFIELD_CACHE_DIR, "hfield_*_fullgalaxy_maxreach.npz"))):
-            try:
-                z = np.load(f)
-                # Stamp (optional for legacy caches): the index content version + the
-                # [neutron, M-50, completion] layer sizes the field was built over. The
-                # hfield is POSITION-indexed, so it is only valid when the current index +
-                # layers have the SAME layout; without a matching stamp the cache is stale
-                # (e.g. the neutron index grew -> every position shifted) and must not slice.
-                ver = str(z["index_version"]) if "index_version" in z else None
-                lenN = int(z["lenN"]) if "lenN" in z else None
-                lenM = int(z["lenM"]) if "lenM" in z else None
-                lenC = int(z["lenC"]) if "lenC" in z else None
-                reg.append((np.asarray(z["dest"], np.float64), int(z["dst"]), float(z["J"]), f,
-                            ver, lenN, lenM, lenC))
-                z.close()
-            except Exception:
-                continue
-    except Exception:
-        pass
-    _hfield_registry_cache = reg
-    return reg
-
-
-def _cached_hfield_for_dest(dv):
-    """(dst_node, cache_J, path, index_version, lenN, lenM, lenC) of the cached hub
-    nearest this destination within the match radius, else None. Coords match only
-    gates the attempt; the caller verifies the index-version + layer-size stamp (the
-    real correctness gate) before slicing, since the field is position-indexed."""
-    if not _HFIELD_CACHE_DIR:
-        return None
-    best = None
-    for dest_xyz, dst_node, cache_j, path, ver, lenN, lenM, lenC in _hfield_registry():
-        d2 = float(((dest_xyz - dv) ** 2).sum())
-        if d2 <= _HFIELD_MATCH_LY2 and (best is None or d2 < best[0]):
-            best = (d2, dst_node, cache_j, path, ver, lenN, lenM, lenC)
-    return None if best is None else best[1:]
-
-
-def hfield_cache_stamp(index, len_neutron, len_m, len_c) -> dict:
-    """npz keys that stamp a per-dest hfield cache with the EXACT index + layer
-    layout it was built over, so the loader (_oracle_backbone) can verify the
-    position indexing is still valid before slicing. Builders splat this into
-    ``np.savez`` next to hfield/dest/dst/J:  ``np.savez(path, hfield=hf, dest=dv,
-    dst=dst, J=J, **hfield_cache_stamp(index, lenN, lenM, lenC))``. The stamp
-    busts exactly when the neutron index regenerates (index.version digests the
-    id64s) or a layer changes size -- the staleness that shifted every position."""
-    return {"index_version": index.version, "lenN": int(len_neutron),
-            "lenM": int(len_m), "lenC": int(len_c)}
-
-
-def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, tank, reach_by_r=None):
+def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, tank):
     """Route-scoped augmented-graph Oracle -> a NEUTRON backbone (global index ids) for
     _realize_graph. Neutrons (tube slice of the full index) + M-50 + completion (tube) guide a
     fuel-feasible exact search; only the neutron waypoints are returned. None on no-route."""
@@ -1635,17 +1563,6 @@ def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t
     if layers is None:
         return None
     M, C, CS = layers
-    # #24: expanding reach. The corridor's reach_by_r is BOOSTED; the ondemand kernel
-    # wants PLAIN (it applies boost_mult for neutrons). Engage only when gated AND the
-    # profile actually grows. _Jeff = light-tank (max) plain reach, so the hfield + geom
-    # floor stay an admissible lower bound once per-fuel reach can expand.
-    _plain = None
-    _Jeff = float(J)
-    if _FGX_EXPANDING_REACH and reach_by_r is not None and len(reach_by_r) >= 2:
-        _pr = [float(x) / float(boost_mult) for x in reach_by_r]
-        if max(_pr) > min(_pr) + 1e-9:
-            _plain = _pr
-            _Jeff = max(_pr)
     nmask = _tube_mask(index.coords, sv, dv, _FGX_TUBE_LY)
     if not nmask.any():
         return None
@@ -1665,26 +1582,11 @@ def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t
     # Count from the (cheap bool) masks and bail BEFORE materializing the subsets so the
     # bail path allocates nothing extra. (Real fix later: cache the hfield per hot dest.)
     n_total = nnt + int(mm.sum()) + int(cm.sum())
-    # P3: a cached per-dest hfield removes the per-route build, so the node guard (which
-    # existed only to bound that build) relaxes for a matching hub; else the old cap holds.
-    _cached = _cached_hfield_for_dest(dv)
-    # Correctness gate: the field is POSITION-indexed, so it only applies when the
-    # current index + layers have the EXACT layout it was built over. A STAMPED cache
-    # (index content version + layer sizes) is gated on that stamp -- this catches a
-    # regenerated neutron index, the staleness that silently shifted every position.
-    # A LEGACY (unstamped) cache keeps the old behaviour: defer to the dst-node
-    # position check at slice time (no regression until caches are rebuilt stamped).
-    _has_stamp = _cached is not None and _cached[3] is not None
-    if _has_stamp:
-        _layout_ok = (_cached[3] == index.version and _cached[4] == len(index.coords)
-                      and _cached[5] == len(M) and _cached[6] == len(C))
-    else:
-        _layout_ok = _cached is not None
-    # Also require the cache reach >= the reach this search needs as an admissible floor
-    # (_Jeff = J_light under expanding reach, else the fixed J).
-    _use_cache = _layout_ok and float(_cached[1]) >= _Jeff - 1e-6
-    _node_cap = _FGX_ORACLE_MAX_NODES_CACHED if _use_cache else _FGX_ORACLE_MAX_NODES
-    if n_total > _node_cap:
+    # Node-count guard: the per-route hfield build (backward_min_jumps) scales with the
+    # aug node count; a dense-origin tube pulls in millions of M-50 nodes. Above the cap,
+    # bail to the (instant) corridor so the Oracle only engages on tubes it builds +
+    # searches fast (the build BFS is parallelised in the kernel, ~13s on a 1.4M tube).
+    if n_total > _FGX_ORACLE_MAX_NODES:
         return None
     mc = np.ascontiguousarray(M[mm])
     cc = np.ascontiguousarray(C[cm])
@@ -1705,28 +1607,14 @@ def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t
     si = np.argpartition(d2s, kk - 1)[:kk]
     srcs = [(int(i), 0.0 if d2s[i] < 1e-12 else float(math.ceil(np.sqrt(d2s[i]) / J))) for i in si]
     dsts = [(dst_a, 0.0)]
-    # P3: slice the cached full-galaxy field when its dst node matches this route's dst
-    # node (same index order); else build the per-route hfield. If the relaxed cap let a
-    # large tube through but the cache does not actually apply, refuse (do not build a
-    # huge field that would blow the timeout) -> fall back to the corridor.
-    hf = None
-    if _use_cache:
-        lenN = len(index.coords)
-        tfi = np.concatenate([n_glob, lenN + np.where(mm)[0], lenN + len(M) + np.where(cm)[0]])
-        if int(tfi[dst_a]) == _cached[0]:
-            _z = np.load(_cached[2])
-            hf = np.ascontiguousarray(_z["hfield"][tfi].astype(np.int32))
-            _z.close()
-    if hf is None:
-        if _use_cache and n_total > _FGX_ORACLE_MAX_NODES:
-            return None
-        hf = np.ascontiguousarray(np.asarray(_native_route.backward_min_jumps(
-            aug, [dst_a], float(_Jeff), float(boost_mult), is_neutron=is_neu, gap_k=0), np.int32))
-    _rbr_arg = np.ascontiguousarray(_plain, np.float64) if _plain is not None else None
+    # Build the per-route heuristic field (no per-dest cache: the kernel's parallel
+    # backward_min_jumps BFS builds it fast enough that caching earned nothing).
+    hf = np.ascontiguousarray(np.asarray(_native_route.backward_min_jumps(
+        aug, [dst_a], float(J), float(boost_mult), is_neutron=is_neu, gap_k=0), np.int32))
     seq_aug, _c, _p = _native_route.ondemand_search(
-        aug, srcs, dsts, float(_Jeff), float(boost_mult), float(budget),
+        aug, srcs, dsts, float(J), float(boost_mult), float(budget),
         int(_FGX_NEIGHBOR_CAP), allowed=allow_aug, scoop=scoop_aug, tank_jumps=int(tank),
-        is_neutron=is_neu, hfield=hf, forbid_dry=True, reach_by_r=_rbr_arg)
+        is_neutron=is_neu, hfield=hf, forbid_dry=True, reach_by_r=None)
     if not seq_aug:
         return None
     # map back to the neutron backbone (drop M/completion guidance nodes)
@@ -2072,42 +1960,6 @@ _FGX_RETRY_ROUNDS = int(_os.environ.get("EDGIS_FGX_RETRY_ROUNDS") or "4")
 # can be validated with the exclusion lifted before changing the default.
 _FGX_CORE_EXCL_LY = float(_os.environ.get("EDGIS_FGX_CORE_EXCL_LY") or "2500")
 
-# Density grid for the kernel's jumps-to-go heuristic (the trick Spansh's exact
-# plotter uses): per-cell neutron counts, built once per process straight from
-# the index. The kernel runs a per-query Dijkstra over it from the destination
-# so the search is ordered by estimated REMAINING JUMPS instead of the
-# density-blind straight line. OFF by default (EDGIS_FGX_DENSITY=1): the first
-# cut fixed the dense-core budget misses (Sol->SgrA now completes) but regressed
-# the win class -- the per-query Dijkstra over a 300 ly grid (~27M cells) is slow
-# AND the slacked heuristic picked a different, unrealizable backbone on
-# Colonia->Sol. Needs a coarser/faster grid + an admissible (never-overestimate)
-# formulation before it can default on.
-_FGX_DENSITY = _os.environ.get("EDGIS_FGX_DENSITY") == "1"
-_FGX_GRID_CELL_LY = float(_os.environ.get("EDGIS_FGX_GRID_CELL_LY") or "600")
-_density_grid_cache: object = None
-
-
-def _density_grid(index):
-    global _density_grid_cache
-    if _density_grid_cache is not None:
-        return _density_grid_cache
-    c = np.asarray(index.coords, dtype=np.float64)
-    cell = _FGX_GRID_CELL_LY
-    origin = c.min(axis=0) - cell
-    dims = (np.ceil((c.max(axis=0) - origin) / cell).astype(np.int64) + 2)
-    ix = ((c - origin) / cell).astype(np.int64)
-    flat = (ix[:, 0] * dims[1] + ix[:, 1]) * dims[2] + ix[:, 2]
-    counts = np.bincount(flat, minlength=int(dims.prod()))
-    counts = np.minimum(counts, 65535).astype(np.uint16)
-    _density_grid_cache = (
-        np.ascontiguousarray(counts),
-        [int(x) for x in dims],
-        [float(x) for x in origin],
-        float(cell),
-    )
-    return _density_grid_cache
-
-
 def _fullgraph_solve(
     index: NeutronIndex,
     src: tuple[float, float, float],
@@ -2212,10 +2064,6 @@ def _fullgraph_solve(
         t = min(t, _FGX_TANK_CAP)
     else:
         t = 0
-    grid_kw = {}
-    if _FGX_DENSITY:
-        counts, gdims, gorigin, gcell = _density_grid(index)
-        grid_kw = dict(grid=counts, gdims=gdims, gorigin=gorigin, gcell=gcell)
     # Make the `allowed` mask mutable so the retry can ban the arrival node of
     # an unrealizable backbone edge. Start from all-usable if nothing was masked.
     if allowed is None:
@@ -2239,7 +2087,7 @@ def _fullgraph_solve(
         try:
             if ondemand and _FGX_ORACLE:
                 # Oracle: route-scoped augmented graph -> neutron backbone (global ids).
-                seq = _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t, reach_by_r)
+                seq = _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t)
                 _cost, _pops = -1.0, 0
                 if seq is None and _oracle_layers() is not None:
                     seq = []  # layers present but no route found -> normal miss below
@@ -2250,7 +2098,6 @@ def _fullgraph_solve(
                         float(J), float(boost_mult), float(budget),
                         int(_FGX_NEIGHBOR_CAP),
                         allowed=allowed, scoop=scoop_arr, tank_jumps=t,
-                        **grid_kw,
                     )
             elif ondemand:
                 seq, _cost, _pops = _native_route.ondemand_search(
@@ -2258,14 +2105,12 @@ def _fullgraph_solve(
                     float(J), float(boost_mult), float(budget),
                     int(_FGX_NEIGHBOR_CAP),
                     allowed=allowed, scoop=scoop_arr, tank_jumps=t,
-                    **grid_kw,
                 )
             else:
                 seq, _cost, _pops = _native_route.csr_search_mmap(
                     *graph_paths, srcs, dsts,
                     float(J), float(boost_mult), float(budget),
                     allowed=allowed, scoop=scoop_arr, tank_jumps=t,
-                    **grid_kw,
                 )
         except Exception:
             logging.getLogger(__name__).warning(
