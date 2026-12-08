@@ -1,0 +1,8 @@
+[
+ {"tube":2000,"route":"PruAeb->Synuefae","jumps":75,"note":"baseline win"},
+ {"tube":2000,"route":"Bishan->Praae","jumps":145,"time_s":112.7,"note":"baseline win"},
+ {"tube":1500,"route":"PruAeb->Synuefae","jumps":75,"time_s":54.3},
+ {"tube":1500,"route":"Bishan->Praae","jumps":148,"time_s":76.7,"note":"+3 vs baseline"},
+ {"tube":1000,"route":"PruAeb->Synuefae","jumps":75,"time_s":53.8},
+ {"tube":1000,"route":"Bishan->Praae","jumps":156,"time_s":40.3,"note":"+11 vs baseline; now worse than spansh-opt 146"}
+]
