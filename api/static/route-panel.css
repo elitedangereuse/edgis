@@ -173,6 +173,9 @@
    blades one after another (same stagger as the hero logo), and the whole line
    stays on one row -- icon | message (shrinks) | cancel. */
 #panel-route .msg.queue { display:flex; align-items:center; gap:10px; flex-wrap:nowrap; }
+/* In-flight plotting phases: animated EDGIS mark | current phase | elapsed (right). */
+#panel-route .msg.plotting { display:flex; align-items:center; gap:10px; }
+#panel-route .plot-elapsed { margin-left:auto; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; opacity:.75; }
 #panel-route .msg.queue .q-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #panel-route .msg.queue #qCancel { flex:none; }
 #panel-route .q-mark { width:28px; height:28px; flex:none; }

@@ -2101,6 +2101,27 @@ let _queueTimer = null, _queueAttempts = 0;
 const _QUEUE_MAX_ATTEMPTS = 6;
 function clearQueueRetry() { if (_queueTimer) { clearInterval(_queueTimer); _queueTimer = null; } }
 
+// While a solve is in flight (a single POST /route, no server streaming), show the
+// real pipeline PHASES on a timer instead of a frozen "Plotting...". A fast corridor
+// solve only ever shows the first line; a slow neutron/Oracle solve walks the stages
+// (search, thread, fuel), with an elapsed counter so it never looks stuck.
+let _plotTimer = null, _plotStart = 0;
+const _PLOT_PHASES = [
+  { at: 0,  text: "Plotting…" },
+  { at: 3,  text: "Searching the neutron highway…" },
+  { at: 10, text: "Threading the route…" },
+  { at: 24, text: "Checking fuel safety…" },
+  { at: 55, text: "Long route, still plotting…" },
+];
+function renderPlotPhase() {
+  const s = Math.floor((Date.now() - _plotStart) / 1000);
+  let ph = _PLOT_PHASES[0];
+  for (const p of _PLOT_PHASES) if (s >= p.at) ph = p;
+  $("out").innerHTML = `<div class="msg plotting">${edgisMarkSvg}<span class="plot-phase">${ph.text}</span>${s >= 3 ? `<span class="plot-elapsed">${s}s</span>` : ""}</div>`;
+}
+function startPlotPhases() { _plotStart = Date.now(); renderPlotPhase(); clearInterval(_plotTimer); _plotTimer = setInterval(renderPlotPhase, 1000); }
+function stopPlotPhases() { if (_plotTimer) { clearInterval(_plotTimer); _plotTimer = null; } }
+
 async function plot(isRetry = false) {
   if (!isRetry) { _queueAttempts = 0; clearQueueRetry(); }
   await shipImport;
@@ -2122,7 +2143,7 @@ async function plot(isRetry = false) {
     cargo: cargoTons(), scoop: scoopMaxLs(), loadout };
   plotSeq++;  // comparisons started from now on belong to this plot
   lastOurs = null;  // so a post-failure spansh compare doesn't show a stale "ours"
-  $("go").disabled = true; setBusy(true); $("out").innerHTML = `<div class="msg">Plotting…</div>`;
+  $("go").disabled = true; setBusy(true); startPlotPhases();
   try {
     let res;
     if (loadout) {
@@ -2171,6 +2192,7 @@ async function plot(isRetry = false) {
     _queueAttempts = 0;
   } catch (e) { $("out").innerHTML = `<div class="msg err">${escapeHtml(e.message || String(e))}</div>`; }
   finally {
+    stopPlotPhases();   // the phase ticker ends with the solve (result/queue/error replaces it)
     // Keep the button disabled if we entered the warming state (503).
     if (!$("go").classList.contains("warming")) $("go").disabled = false;
     setBusy(false);
