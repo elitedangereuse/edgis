@@ -1955,6 +1955,72 @@ fn backward_min_jumps<'py>(
         let nm = neut_o.as_deref();
         let jr = jump_range;
         let mut dist: Vec<i32> = vec![-1; n];
+        // Fast path (gap_k == 0): all edges cost 1, so the min-jumps field is a plain
+        // BFS. Run it level-synchronised, with each frontier node's KD range query (the
+        // 96%-of-time hotspot: profiled 107s build == N range queries) executed in
+        // PARALLEL via rayon. Unit edges => the first level that reaches v is its min
+        // distance, identical to the Dijkstra below (parity-tested). gap_k > 0 keeps the
+        // exact weighted Dijkstra (void-boundary gap edges), untouched.
+        if gap_k == 0 {
+            use rayon::prelude::*;
+            let mut frontier: Vec<u32> = Vec::new();
+            for &g in &goals {
+                if g < n && dist[g] < 0 {
+                    if let Some(mask) = am {
+                        if mask[g] == 0 {
+                            continue;
+                        }
+                    }
+                    dist[g] = 0;
+                    frontier.push(g as u32);
+                }
+            }
+            let mut d = 0i32;
+            while !frontier.is_empty() {
+                d += 1;
+                // Parallel: predecessors of every frontier node. Reversed in-edge filter
+                // (same as the serial path): v -> u is valid iff |u-v| <= J, else only if
+                // v is a neutron (reach == boost). Duplicates across frontier nodes are
+                // fine -- the serial dedup below keeps the first (== min) reach.
+                let cands: Vec<u32> = frontier
+                    .par_iter()
+                    .flat_map_iter(|&uu| {
+                        let u = uu as usize;
+                        let pu = coords[u];
+                        tree.within_unsorted::<SquaredEuclidean>(&pu, r2)
+                            .into_iter()
+                            .filter_map(move |e| {
+                                let v = e.item as usize;
+                                if v == u {
+                                    return None;
+                                }
+                                if let Some(mask) = am {
+                                    if mask[v] == 0 {
+                                        return None;
+                                    }
+                                }
+                                if let Some(nn) = nm {
+                                    if e.distance.sqrt() > jr + 1e-6 && nn[v] == 0 {
+                                        return None;
+                                    }
+                                }
+                                Some(e.item as u32)
+                            })
+                            .collect::<Vec<u32>>()
+                    })
+                    .collect();
+                let mut next: Vec<u32> = Vec::with_capacity(cands.len());
+                for vv in cands {
+                    let v = vv as usize;
+                    if dist[v] < 0 {
+                        dist[v] = d;
+                        next.push(vv);
+                    }
+                }
+                frontier = next;
+            }
+            return dist;
+        }
         // Dijkstra: boost edges cost 1, gap edges cost `boosted_jumps` (>1). With
         // gap_k=0 all edges cost 1, so this degenerates to the boost-BFS.
         let mut heap: BinaryHeap<Reverse<(i32, u32)>> = BinaryHeap::new();
