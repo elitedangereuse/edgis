@@ -1559,10 +1559,13 @@ def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t
     """Route-scoped augmented-graph Oracle -> a NEUTRON backbone (global index ids) for
     _realize_graph. Neutrons (tube slice of the full index) + M-50 + completion (tube) guide a
     fuel-feasible exact search; only the neutron waypoints are returned. None on no-route."""
+    _dbg = _os.environ.get("EDGIS_FGX_DBG") == "1"
+    _t0 = time.perf_counter()
     layers = _oracle_layers()
     if layers is None:
         return None
     M, C, CS = layers
+    _t_layers = time.perf_counter()
     nmask = _tube_mask(index.coords, sv, dv, _FGX_TUBE_LY)
     if not nmask.any():
         return None
@@ -1582,10 +1585,6 @@ def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t
     # Count from the (cheap bool) masks and bail BEFORE materializing the subsets so the
     # bail path allocates nothing extra. (Real fix later: cache the hfield per hot dest.)
     n_total = nnt + int(mm.sum()) + int(cm.sum())
-    # Node-count guard: the per-route hfield build (backward_min_jumps) scales with the
-    # aug node count; a dense-origin tube pulls in millions of M-50 nodes. Above the cap,
-    # bail to the (instant) corridor so the Oracle only engages on tubes it builds +
-    # searches fast (the build BFS is parallelised in the kernel, ~13s on a 1.4M tube).
     if n_total > _FGX_ORACLE_MAX_NODES:
         return None
     mc = np.ascontiguousarray(M[mm])
@@ -1607,14 +1606,25 @@ def _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t
     si = np.argpartition(d2s, kk - 1)[:kk]
     srcs = [(int(i), 0.0 if d2s[i] < 1e-12 else float(math.ceil(np.sqrt(d2s[i]) / J))) for i in si]
     dsts = [(dst_a, 0.0)]
+    _t_aug = time.perf_counter()
     # Build the per-route heuristic field (no per-dest cache: the kernel's parallel
     # backward_min_jumps BFS builds it fast enough that caching earned nothing).
     hf = np.ascontiguousarray(np.asarray(_native_route.backward_min_jumps(
         aug, [dst_a], float(J), float(boost_mult), is_neutron=is_neu, gap_k=0), np.int32))
+    _t_hf = time.perf_counter()
     seq_aug, _c, _p = _native_route.ondemand_search(
         aug, srcs, dsts, float(J), float(boost_mult), float(budget),
         int(_FGX_NEIGHBOR_CAP), allowed=allow_aug, scoop=scoop_aug, tank_jumps=int(tank),
         is_neutron=is_neu, hfield=hf, forbid_dry=True, reach_by_r=None)
+    if _dbg:
+        import logging as _lg
+        _lg.getLogger(__name__).warning(
+            "FGX backbone timings: nodes=%d (n=%d m=%d c=%d) layers=%.2fs augbuild=%.2fs "
+            "hfield=%.2fs search=%.2fs | total=%.2fs",
+            n_total, nnt, len(mc), len(cc),
+            _t_layers - _t0, _t_aug - _t_layers, _t_hf - _t_aug,
+            time.perf_counter() - _t_hf, time.perf_counter() - _t0,
+        )
     if not seq_aug:
         return None
     # map back to the neutron backbone (drop M/completion guidance nodes)
@@ -2087,7 +2097,11 @@ def _fullgraph_solve(
         try:
             if ondemand and _FGX_ORACLE:
                 # Oracle: route-scoped augmented graph -> neutron backbone (global ids).
+                _t_bb = time.perf_counter()
                 seq = _oracle_backbone(index, sv, dv, J, boost_mult, budget, allowed, scoop_arr, t)
+                if dbg:
+                    logging.getLogger(__name__).warning(
+                        "FGX phase: backbone=%.2fs", time.perf_counter() - _t_bb)
                 _cost, _pops = -1.0, 0
                 if seq is None and _oracle_layers() is not None:
                     seq = []  # layers present but no route found -> normal miss below
@@ -2127,6 +2141,7 @@ def _fullgraph_solve(
         arr = np.asarray(seq, dtype=np.int64)
         if len(filter_fn(arr)) != len(arr):
             return _miss("backbone hits a permit-locked node")
+        _t_rz = time.perf_counter()
         legs, fail = _realize_graph(
             index,
             src,
@@ -2140,6 +2155,10 @@ def _fullgraph_solve(
             boost_mult=boost_mult,
             inject_mult=inject_mult,
         )
+        if dbg:
+            logging.getLogger(__name__).warning(
+                "FGX phase: realize=%.2fs (legs=%s)",
+                time.perf_counter() - _t_rz, "ok" if legs is not None else "FAIL")
         if legs is not None:
             res = _finalize(legs, src, dst, J, boost, straight, 0, start_time)
             res["engine"] = "fullgraph-exp"
