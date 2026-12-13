@@ -4068,6 +4068,13 @@ async def _resolve_endpoint_info(value: str) -> dict:
     id64 of a hand-authored system -- ``uncertainty`` is the per-axis error in
     ly) or ``coords`` (the user typed ``x, y, z``). 404 if nothing matches."""
 
+    # Collapse internal whitespace runs (and trim). A stray double space from a
+    # copy/paste or typo otherwise makes a valid system unresolvable: neither the
+    # DB exact-match (LOWER(name)=LOWER(%s)) nor the EDTS boxel parser tolerates
+    # it (verified: "NGC 6530 Sector ZE-X b2-0" resolves, the double-spaced form
+    # 404s). No real system name carries an intentional double space.
+    value = " ".join(value.split())
+
     coords = _parse_coords_query(value)
     if coords is not None:
         if not all(
