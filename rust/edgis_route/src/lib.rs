@@ -451,7 +451,7 @@ fn run<'py>(
     let sv_o: Vec<f64> = sv.as_slice()?.to_vec();
     let dv_o: Vec<f64> = dv.as_slice()?.to_vec();
     let bl: HashSet<(i64, i64)> = blacklist.into_iter().collect();
-    Ok(py.allow_threads(move || {
+    Ok(py.detach(move || {
         search_core(
             cc_o.view(),
             &scoop_o,
@@ -772,7 +772,7 @@ fn csr_search<'py>(
             }
         }
     };
-    Ok(py.allow_threads(move || {
+    Ok(py.detach(move || {
         let view = graph.view();
         match (&scoop_o, tank_jumps) {
             (Some(sc), t) if t >= 1 => csr_search_fuel_core(
@@ -974,7 +974,7 @@ fn csr_search_mmap<'py>(
             }
         }
     };
-    Ok(py.allow_threads(move || {
+    Ok(py.detach(move || {
         let view = store.view();
         // Per-query density-grid Dijkstra from the destination cells; ~0.5 s
         // over ~2M cells, repaid many times over by the frontier collapse.
@@ -1433,7 +1433,7 @@ fn ondemand_search<'py>(
         None => None,
     };
     let index = get_ondemand_index(&coords);
-    Ok(py.allow_threads(move || {
+    Ok(py.detach(move || {
         let hg: Option<HGrid> = match (&grid_o, &gdims, &gorigin) {
             (Some(cnt), Some(dm), Some(og))
                 if dm.len() == 3 && og.len() == 3 && gcell > 0.0 =>
@@ -1850,7 +1850,7 @@ fn boundary_mask<'py>(
         None => None,
     };
     let index = get_ondemand_index(&coords);
-    Ok(py.allow_threads(move || {
+    Ok(py.detach(move || {
         let coords = &index.coords;
         let tree = &index.tree;
         let n = coords.len();
@@ -1944,7 +1944,7 @@ fn backward_min_jumps<'py>(
         None => None,
     };
     let index = get_ondemand_index(&coords);
-    Ok(py.allow_threads(move || {
+    Ok(py.detach(move || {
         let coords = &index.coords;
         let tree = &index.tree;
         let n = coords.len();
@@ -2080,7 +2080,7 @@ fn backward_fuel_field<'py>(
         None => None,
     };
     let index = get_ondemand_index(&coords);
-    Ok(py.allow_threads(move || {
+    Ok(py.detach(move || {
         let coords = &index.coords;
         let tree = &index.tree;
         let n = coords.len();
@@ -2250,7 +2250,7 @@ fn cch_contract(
     timecap_s: f64,
     report_every: usize,
 ) -> PyResult<(u64, usize, usize, u64, Vec<(usize, u64, u64, u64, usize, u64, u32)>)> {
-    Ok(py.allow_threads(move || {
+    Ok(py.detach(move || {
         let mut adj: Vec<HashMap<usize, u32>> = vec![HashMap::new(); n];
         for (a, b) in &edges {
             adj[*a as usize].insert(*b as usize, 1);
