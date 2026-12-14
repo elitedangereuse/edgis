@@ -1,0 +1,122 @@
+[
+ {
+  "frm": "Pru Aeb DA-H b11-0",
+  "to": "Synuefae AA-A h31",
+  "corridor": 162,
+  "oracle": 75,
+  "oracle_eng": "fullgraph-exp",
+  "oracle_t": 53.7,
+  "spansh": 78,
+  "o_vs_s": 3,
+  "oracle_err": null,
+  "spansh_err": null
+ },
+ {
+  "frm": "Bishan",
+  "to": "Praae Aick AS-B d13-0",
+  "corridor": 178,
+  "oracle": 145,
+  "oracle_eng": "fullgraph-exp",
+  "oracle_t": 111.8,
+  "spansh": 146,
+  "o_vs_s": 1,
+  "oracle_err": null,
+  "spansh_err": null
+ },
+ {
+  "frm": "Beagle Point",
+  "to": "Colonia",
+  "corridor": 147,
+  "oracle": 147,
+  "oracle_eng": "graph",
+  "oracle_t": 25.6,
+  "spansh": 140,
+  "o_vs_s": -7,
+  "oracle_err": null,
+  "spansh_err": null
+ },
+ {
+  "frm": "Pru Aeb AA-A b14-1",
+  "to": "Synuedaae AA-D a67-0",
+  "corridor": 64,
+  "oracle": 58,
+  "oracle_eng": "fullgraph-exp",
+  "oracle_t": 12.4,
+  "spansh": 52,
+  "o_vs_s": -6,
+  "oracle_err": null,
+  "spansh_err": null
+ },
+ {
+  "frm": "Dhathaarib",
+  "to": "Synairaae FG-Y f0",
+  "corridor": 83,
+  "oracle": 83,
+  "oracle_eng": "graph",
+  "oracle_t": 7.7,
+  "spansh": 81,
+  "o_vs_s": -2,
+  "oracle_err": null,
+  "spansh_err": null
+ },
+ {
+  "frm": "Col 107 Sector AA-B a75-0",
+  "to": "Poe",
+  "corridor": 66,
+  "oracle": 66,
+  "oracle_eng": "graph",
+  "oracle_t": 23.0,
+  "spansh": 71,
+  "o_vs_s": 5,
+  "oracle_err": null,
+  "spansh_err": null
+ },
+ {
+  "frm": "Sol",
+  "to": "Beagle Point",
+  "corridor": 183,
+  "oracle": 183,
+  "oracle_eng": "graph",
+  "oracle_t": 15.4,
+  "spansh": 165,
+  "o_vs_s": -18,
+  "oracle_err": null,
+  "spansh_err": null
+ },
+ {
+  "frm": "SU Cassiopeiae",
+  "to": "Synuefae CC-A b6-0",
+  "corridor": 19,
+  "oracle": 19,
+  "oracle_eng": "fullgraph-exp",
+  "oracle_t": 39.0,
+  "spansh": 19,
+  "o_vs_s": 0,
+  "oracle_err": null,
+  "spansh_err": null
+ },
+ {
+  "frm": "Synuefae AA-A h31",
+  "to": "Pru Aeb DA-H b11-0",
+  "corridor": 91,
+  "oracle": 77,
+  "oracle_eng": "fullgraph-exp",
+  "oracle_t": 53.7,
+  "spansh": 76,
+  "o_vs_s": -1,
+  "oracle_err": null,
+  "spansh_err": null
+ },
+ {
+  "frm": "Praae Aick AS-B d13-0",
+  "to": "Bishan",
+  "corridor": 173,
+  "oracle": 148,
+  "oracle_eng": "fullgraph-exp",
+  "oracle_t": 113.0,
+  "spansh": 170,
+  "o_vs_s": 22,
+  "oracle_err": null,
+  "spansh_err": null
+ }
+]

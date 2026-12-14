@@ -4310,6 +4310,12 @@ def _log_route_trace(kind: str, **fields: Any) -> None:
     api/route_trace.jsonl, rotated at 5 MB x3). ``ts`` is ISO 8601 UTC."""
 
     try:
+        # Attribute to the logged-in CMDR (set per-request by the entitlement
+        # dependency) unless the caller already passed one explicitly.
+        if "cmdr" not in fields:
+            cmdr = entitlements.trace_cmdr.get()
+            if cmdr:
+                fields["cmdr"] = cmdr
         ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         _route_trace_logger.info(
             json.dumps({"ts": ts, "kind": kind, **fields})
