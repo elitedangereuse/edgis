@@ -67,6 +67,11 @@ void (async function(){
     let selectedNodeGroup = null;
     let selectedBodyNode = null;
     let selectionMarkerEl = null;
+    // Current-system state for the cookie-gated station parent editor (#163).
+    // currentBodyChoices: [{id, name}] of the loaded system's bodies, offered
+    // as parent options; currentSystemName drives the post-save reload.
+    let currentSystemName = null;
+    let currentBodyChoices = [];
     let sysmapCssCache = null;
     let baryLayerGroup = null;
     let baryBracketLayer = null;
@@ -1018,6 +1023,14 @@ void (async function(){
             updateNavigationButtonState();
         }
         updateUrlState(resolvedSystemName, requestedBodyId, requestedStationId);
+
+        // Capture current-system state for the station parent editor (#163).
+        currentSystemName = resolvedSystemName;
+        currentBodyChoices = (Array.isArray(bodyData) ? bodyData : [])
+            .filter(b => b && b.body_id !== undefined && b.body_id !== null
+                && !isRingNode(b))
+            .map(b => ({ id: Number(b.body_id), name: b.body_name || `Body ${b.body_id}` }))
+            .sort((a, b) => a.id - b.id);
 
         const { nodes, roots, dataQualityWarnings } = SysmapRoots.buildSystemTree(
             bodyData, [...stations, ...carriers], surfaceStations
@@ -2757,6 +2770,116 @@ void (async function(){
         infoPanel.style.display = 'block';
     }
 
+    // #163 (testing): the manual parent-body editor is revealed only when the
+    // dedicated cookie is set, so prod visitors (and Oracle "contraction"
+    // testers) never see it. document.cookie idiom mirrors route-panel's.
+    function stationParentEditEnabled(){
+        return (document.cookie || '').includes('station_parent_edit=true');
+    }
+
+    function buildStationParentEditor(station){
+        if(!stationParentEditEnabled()) return null;
+        const marketId = parseStationMarketId(station?.market_id);
+        if(marketId == null) return null;  // carrier stacks have no single id
+
+        const section = document.createElement('section');
+        section.className = 'station-parent-editor';
+        const heading = document.createElement('h2');
+        heading.textContent = 'SET PARENT BODY (test)';
+        section.appendChild(heading);
+
+        const current = station.parent_body_id_override;
+        const hasOverride = current !== undefined && current !== null;
+        const status = document.createElement('p');
+        status.className = 'spe-status';
+        status.textContent = hasOverride
+            ? `Manual override: body ${current}`
+            : 'No override (using inferred position)';
+        section.appendChild(status);
+
+        const select = document.createElement('select');
+        select.className = 'spe-select';
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = 'Choose a parent body...';
+        select.appendChild(placeholder);
+        const starOption = document.createElement('option');
+        starOption.value = '0';
+        starOption.textContent = 'Primary star (0)';
+        if(hasOverride && Number(current) === 0) starOption.selected = true;
+        select.appendChild(starOption);
+        currentBodyChoices.forEach(choice => {
+            const option = document.createElement('option');
+            option.value = String(choice.id);
+            option.textContent = `${choice.name} (${choice.id})`;
+            if(hasOverride && Number(current) === choice.id) option.selected = true;
+            select.appendChild(option);
+        });
+        section.appendChild(select);
+
+        const buttons = document.createElement('div');
+        buttons.className = 'spe-buttons';
+        const saveButton = document.createElement('button');
+        saveButton.type = 'button';
+        saveButton.className = 'spe-save';
+        saveButton.textContent = 'Save';
+        const clearButton = document.createElement('button');
+        clearButton.type = 'button';
+        clearButton.className = 'spe-clear';
+        clearButton.textContent = 'Clear';
+        clearButton.disabled = !hasOverride;
+        buttons.appendChild(saveButton);
+        buttons.appendChild(clearButton);
+        section.appendChild(buttons);
+
+        const postOverride = async (parentBodyId) => {
+            saveButton.disabled = true;
+            clearButton.disabled = true;
+            status.textContent = 'Saving...';
+            try {
+                const res = await fetch(
+                    `${sameHostBaseUrl}/system-map/station-parent`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            market_id: marketId,
+                            parent_body_id: parentBodyId,
+                        }),
+                    }
+                );
+                if(!res.ok){
+                    const detail = await res.json().catch(() => ({}));
+                    status.textContent = `Failed: ${detail.detail || res.status}`;
+                    saveButton.disabled = false;
+                    clearButton.disabled = false;
+                    return;
+                }
+                // Backend busts the /system-map cache, so a reload re-attaches
+                // the station under the new host and redraws (re-selecting it).
+                if(currentSystemName){
+                    await renderSystem(currentSystemName, { stationId: marketId });
+                }
+            } catch(err){
+                console.error('station parent save failed', err);
+                status.textContent = 'Failed (network).';
+                saveButton.disabled = false;
+                clearButton.disabled = false;
+            }
+        };
+
+        saveButton.addEventListener('click', () => {
+            if(select.value === ''){
+                status.textContent = 'Pick a body first.';
+                return;
+            }
+            postOverride(Number(select.value));
+        });
+        clearButton.addEventListener('click', () => postOverride(null));
+
+        return section;
+    }
+
     function renderStationInfo(station){
         if(!infoPanel || !station) return;
         const card = document.createElement('article');
@@ -2783,6 +2906,8 @@ void (async function(){
             ${station.primary_economy ? `<li><span class="label">Economy:</span> ${escapeHtml(station.primary_economy)}</li>` : ''}
             ${station.allegiance ? `<li><span class="label">Allegiance:</span> ${escapeHtml(station.allegiance)}</li>` : ''}
           </ul></section>${services.length ? `<section><h2>SERVICES</h2><ul class="station-services">${services.map(service => `<li>${escapeHtml(service)}</li>`).join('')}</ul></section>` : ''}`;
+        const parentEditor = buildStationParentEditor(station);
+        if(parentEditor) card.appendChild(parentEditor);
         infoPanel.innerHTML = '';
         infoPanel.appendChild(card);
         infoPanel.style.display = 'block';

@@ -2588,16 +2588,21 @@ def fetch_system_map_from_db(
                 return None
             cursor.execute(
                 """
-                SELECT market_id, system_id64, body_id, body_name, parents, name,
-                       station_type, is_carrier, is_planetary,
-                       distance_from_arrival_ls, latitude, longitude,
-                       large_pads, medium_pads, small_pads, services, economies,
-                       primary_economy, government, allegiance,
-                       controlling_faction, controlling_faction_state,
-                       station_state, last_seen_at
-                FROM stations
-                WHERE system_id64 = %s
-                ORDER BY is_carrier, name, market_id
+                SELECT s.market_id, s.system_id64, s.body_id, s.body_name,
+                       s.parents, s.name,
+                       s.station_type, s.is_carrier, s.is_planetary,
+                       s.distance_from_arrival_ls, s.latitude, s.longitude,
+                       s.large_pads, s.medium_pads, s.small_pads,
+                       s.services, s.economies,
+                       s.primary_economy, s.government, s.allegiance,
+                       s.controlling_faction, s.controlling_faction_state,
+                       s.station_state, s.last_seen_at,
+                       spo.parent_body_id AS parent_body_id_override
+                FROM stations s
+                LEFT JOIN station_parent_overrides spo
+                       ON spo.market_id = s.market_id
+                WHERE s.system_id64 = %s
+                ORDER BY s.is_carrier, s.name, s.market_id
                 """,
                 (system_id64,),
             )
@@ -2769,6 +2774,123 @@ async def system_map(
             content={"error": SYSTEM_NOT_FOUND}, status_code=404
         )
     return result
+
+
+# Cookie-gated (testing) manual station parent-body editor (#163).
+# Gate is a dedicated cookie, NOT the Oracle "contraction" cookie, so route
+# testers never get edit controls. Flip prod -> public later by dropping the gate.
+_STATION_PARENT_EDIT_COOKIE = "station_parent_edit"
+
+
+class StationParentOverrideRequest(BaseModel):
+    # id64 / market_id exceed JS safe-integer range only for id64; market_id is
+    # within range but we accept it as int for symmetry. parent_body_id is the
+    # system-local body id (smallint); None clears the override (revert to the
+    # distance-from-arrival heuristic). 0 is the primary star (always valid host).
+    market_id: int = Field(..., ge=0)
+    parent_body_id: Optional[int] = Field(None, ge=0, le=32767)
+
+
+def _set_station_parent_sync(
+    market_id: int, parent_body_id: Optional[int]
+) -> tuple[str, Optional[int], Optional[str]]:
+    """Persist (or clear) a station's manual parent body. Returns a
+    (status, system_id64, system_name) tuple. status is one of:
+    'ok', 'unknown_station', 'bad_body'. The caller maps it to HTTP."""
+    with _db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT system_id64 FROM stations WHERE market_id = %s",
+                (market_id,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return ("unknown_station", None, None)
+            system_id64 = int(row[0])
+
+            if parent_body_id is None:
+                cursor.execute(
+                    "DELETE FROM station_parent_overrides WHERE market_id = %s",
+                    (market_id,),
+                )
+            else:
+                # Guard against cross-system / garbage ids. body_id 0 is the
+                # primary star (the attachment fallback host) and may have no
+                # bodies row, so allow it explicitly.
+                if parent_body_id != 0:
+                    cursor.execute(
+                        "SELECT 1 FROM bodies "
+                        "WHERE system_id64 = %s AND body_id = %s LIMIT 1",
+                        (system_id64, parent_body_id),
+                    )
+                    if cursor.fetchone() is None:
+                        return ("bad_body", system_id64, None)
+                cursor.execute(
+                    """
+                    INSERT INTO station_parent_overrides
+                        (market_id, parent_body_id, set_by, set_at)
+                    VALUES (%s, %s, %s, now())
+                    ON CONFLICT (market_id) DO UPDATE
+                        SET parent_body_id = EXCLUDED.parent_body_id,
+                            set_by = EXCLUDED.set_by,
+                            set_at = now()
+                    """,
+                    (market_id, parent_body_id, "cookie-test"),
+                )
+            conn.commit()
+
+            cursor.execute(
+                "SELECT name FROM systems_big WHERE id64 = %s", (system_id64,)
+            )
+            name_row = cursor.fetchone()
+            system_name = name_row[0] if name_row else None
+            return ("ok", system_id64, system_name)
+        finally:
+            cursor.close()
+
+
+@app.post("/system-map/station-parent", include_in_schema=False)
+async def set_station_parent(
+    payload: StationParentOverrideRequest, request: Request
+):
+    """Set or clear a station's manual parent body (cookie-gated, testing).
+
+    Persists to station_parent_overrides (a side table the feeder never touches,
+    so the override survives ingestion). parent_body_id=null clears it. Busts the
+    /system-map Redis cache for the station's system so the edit shows at once."""
+    if request.cookies.get(_STATION_PARENT_EDIT_COOKIE) != "true":
+        raise HTTPException(
+            status_code=403, detail="station parent editing is disabled"
+        )
+    status, system_id64, system_name = await _run_db_task(
+        _set_station_parent_sync, payload.market_id, payload.parent_body_id
+    )
+    if status == "unknown_station":
+        raise HTTPException(status_code=404, detail="unknown station market_id")
+    if status == "bad_body":
+        raise HTTPException(
+            status_code=400,
+            detail="parent_body_id is not a body in this system",
+        )
+    # Bust every /system-map cache key the system could be cached under (the
+    # frontend fetches name|edsm; id64 and no-mode variants cover direct loads).
+    bust_keys = {f"{system_id64}|edsm", f"{system_id64}|None"}
+    if system_name:
+        bust_keys.add(f"{system_name}|edsm")
+        bust_keys.add(f"{system_name}|None")
+    for key in bust_keys:
+        try:
+            await _system_map_cache.delete(key)
+        except Exception:
+            logger.warning(
+                "system_map cache bust failed for %s", key, exc_info=True
+            )
+    return {
+        "ok": True,
+        "market_id": payload.market_id,
+        "parent_body_id": payload.parent_body_id,
+    }
 
 
 # Not an HTTP route any more: the public "refresh system from Spansh" button was

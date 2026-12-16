@@ -164,7 +164,14 @@ function isSurfaceStation(station){
 
 // A station's BodyID identifies the station itself. Its host is simply the
 // first entry in the reconstructed parent chain, including barycenters.
+// A manual parent-body override (#163), when set, wins over the reconstructed
+// chain: it is the crowd-sourced "this station actually orbits body N" answer.
 function resolveStationHostId(station){
+    const override = station?.parent_body_id_override;
+    if(override !== undefined && override !== null){
+        const overrideId = toId(override);
+        if(overrideId !== null) return overrideId;
+    }
     const firstParent = Array.isArray(station?.parents) ? station.parents[0] : null;
     if(!firstParent || typeof firstParent !== 'object') return null;
     const [hostId] = Object.values(firstParent);

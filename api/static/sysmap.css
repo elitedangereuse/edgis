@@ -761,3 +761,44 @@ footer .credit img {
     max-width: 360px;
   }
 }
+
+/* Cookie-gated station parent-body editor (#163, testing). */
+.station-parent-editor {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.15);
+}
+.station-parent-editor .spe-status {
+    margin: 4px 0;
+    font-size: 0.85em;
+    opacity: 0.85;
+}
+.station-parent-editor .spe-select {
+    width: 100%;
+    margin: 4px 0 8px;
+    padding: 4px;
+    background: rgba(0, 0, 0, 0.35);
+    color: inherit;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 4px;
+}
+.station-parent-editor .spe-buttons {
+    display: flex;
+    gap: 8px;
+}
+.station-parent-editor .spe-buttons button {
+    flex: 1;
+    padding: 5px 8px;
+    cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.08);
+    color: inherit;
+}
+.station-parent-editor .spe-buttons button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.station-parent-editor .spe-buttons .spe-save {
+    background: rgba(120, 180, 255, 0.25);
+}
