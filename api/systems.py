@@ -2924,6 +2924,11 @@ class StationParentOverrideRequest(BaseModel):
     # distance-from-arrival heuristic). 0 is the primary star (always valid host).
     market_id: int = Field(..., ge=0)
     parent_body_id: Optional[int] = Field(None, ge=0, le=32767)
+    # Station Hunt placement: a signed token from the authenticated site that
+    # carries the real commander + trust weight. When present (and valid), the
+    # save is recorded as that commander's weighted 'hunt' vote instead of the
+    # service-key-gated 'freeform' editor path.
+    hunt_token: Optional[str] = Field(None, max_length=1024)
 
 
 def _set_station_parent_sync(
@@ -2996,28 +3001,158 @@ def _set_station_parent_sync(
             cursor.close()
 
 
+def _record_hunt_vote_sync(
+    market_id: int,
+    parent_body_id: Optional[int],
+    cmdr: str,
+    weight: int,
+    hunt_ref: Optional[str],
+    screenshot_ref: Optional[str],
+    expected_system_id64: Optional[int],
+) -> tuple[str, Optional[int], Optional[str], Optional[dict[str, Any]]]:
+    """Record (or clear) one token-authenticated HUNT placement vote. Enforces
+    the token's system scope and the same fill-only, orbital eligibility as the
+    weekly candidate picker, so a player can only vote on an orbital station the
+    game never parented. A parent_body_id of None clears this commander's own
+    vote. Returns (status, system_id64, system_name, consensus) where status is
+    'ok' | 'unknown_station' | 'wrong_system' | 'ineligible' | 'bad_body'."""
+    with _db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """
+                SELECT system_id64, is_carrier, is_planetary,
+                       jsonb_array_length(parents), station_type
+                FROM stations WHERE market_id = %s
+                """,
+                (market_id,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return ("unknown_station", None, None, None)
+            system_id64 = int(row[0])
+            is_carrier, is_planetary, n_parents, station_type = (
+                row[1], row[2], row[3] or 0, row[4],
+            )
+            if (
+                expected_system_id64 is not None
+                and system_id64 != int(expected_system_id64)
+            ):
+                return ("wrong_system", system_id64, None, None)
+            # Fill-only + orbital: identical predicate to
+            # _station_hunt_candidates_sync. Correcting a station that already
+            # has a game chain is the trusted free-form editor's job, not a hunt.
+            if (
+                is_carrier
+                or is_planetary
+                or n_parents > 0
+                or station_type in _STATION_HUNT_EXCLUDED_TYPES
+            ):
+                return ("ineligible", system_id64, None, None)
+
+            if parent_body_id is None:
+                cursor.execute(
+                    "DELETE FROM station_parent_submissions "
+                    "WHERE market_id = %s AND cmdr = %s",
+                    (market_id, cmdr),
+                )
+            else:
+                if parent_body_id != 0:
+                    cursor.execute(
+                        "SELECT 1 FROM bodies "
+                        "WHERE system_id64 = %s AND body_id = %s LIMIT 1",
+                        (system_id64, parent_body_id),
+                    )
+                    if cursor.fetchone() is None:
+                        return ("bad_body", system_id64, None, None)
+                cursor.execute(
+                    """
+                    INSERT INTO station_parent_submissions
+                        (market_id, cmdr, proposed_parent_body_id, weight,
+                         source, hunt_ref, screenshot_ref, created_at)
+                    VALUES (%s, %s, %s, %s, 'hunt', %s, %s, now())
+                    ON CONFLICT (market_id, cmdr) DO UPDATE SET
+                        proposed_parent_body_id = EXCLUDED.proposed_parent_body_id,
+                        weight = EXCLUDED.weight,
+                        source = 'hunt',
+                        hunt_ref = EXCLUDED.hunt_ref,
+                        screenshot_ref = EXCLUDED.screenshot_ref,
+                        created_at = now()
+                    """,
+                    (
+                        market_id,
+                        cmdr,
+                        parent_body_id,
+                        weight,
+                        hunt_ref,
+                        screenshot_ref,
+                    ),
+                )
+            _recompute_station_confirmed(cursor, market_id)
+            consensus = _read_station_consensus(cursor, market_id)
+            conn.commit()
+            cursor.execute(
+                "SELECT name FROM systems_big WHERE id64 = %s", (system_id64,)
+            )
+            name_row = cursor.fetchone()
+            return ("ok", system_id64, name_row[0] if name_row else None, consensus)
+        finally:
+            cursor.close()
+
+
 @app.post("/system-map/station-parent", include_in_schema=False)
 async def set_station_parent(
     payload: StationParentOverrideRequest, request: Request
 ):
-    """Set or clear a station's manual parent body (cookie-gated, testing).
+    """Set or clear a station's manual parent body.
 
-    Records a trusted weight-3 'freeform' submission and recomputes consensus
-    (a side table the feeder never touches, so it survives ingestion).
-    parent_body_id=null clears the editor's vote. Busts the /system-map Redis
-    cache for the station's system so the edit shows at once.
+    Two authenticated paths share this route:
 
-    Shares the Station Hunt write gate: where EDGIS_STATION_HUNT_KEY is set (prod)
-    the guessable cookie is not sufficient, so the browser editor stays dormant
-    until a later phase wires real per-CMDR trust; on staging (no key) the cookie
-    still drives it."""
-    if not _station_hunt_write_allowed(request):
-        raise HTTPException(
-            status_code=403, detail="station parent editing is disabled"
+    1. Station Hunt player: a valid hunt_token (minted by the authenticated
+       site) records the save as that commander's weighted 'hunt' vote, scoped
+       to the token's system and limited to fill-only orbital stations. The
+       token IS the auth, so the service-key gate is not required.
+    2. Trusted free-form editor (#163): no token, gated by the write gate (the
+       service key on prod, the editor cookie on staging). Records a weight-3
+       'freeform' submission that can also correct an existing parent.
+
+    parent_body_id=null clears the caller's own vote. Busts the /system-map
+    Redis cache for the station's system so the edit shows at once."""
+    hunt_claims = _verify_hunt_token(payload.hunt_token)
+    if hunt_claims is not None:
+        cmdr = str(hunt_claims.get("cmdr") or "").strip()
+        if not cmdr:
+            raise HTTPException(status_code=403, detail="invalid hunt token")
+        status, system_id64, system_name, _ = await _run_db_task(
+            _record_hunt_vote_sync,
+            payload.market_id,
+            payload.parent_body_id,
+            cmdr[:64],
+            int(hunt_claims.get("weight") or 1),
+            (hunt_claims.get("hunt_ref") or None),
+            (hunt_claims.get("screenshot_ref") or None),
+            hunt_claims.get("system_id64"),
         )
-    status, system_id64, system_name = await _run_db_task(
-        _set_station_parent_sync, payload.market_id, payload.parent_body_id
-    )
+        if status == "wrong_system":
+            raise HTTPException(
+                status_code=403, detail="station is not in the hunt's system"
+            )
+        if status == "ineligible":
+            raise HTTPException(
+                status_code=409,
+                detail="station already has a parent or is not hunt-eligible",
+            )
+    elif payload.hunt_token:
+        # A token was supplied but did not validate (bad signature or expired).
+        raise HTTPException(status_code=403, detail="invalid or expired hunt token")
+    else:
+        if not _station_hunt_write_allowed(request):
+            raise HTTPException(
+                status_code=403, detail="station parent editing is disabled"
+            )
+        status, system_id64, system_name = await _run_db_task(
+            _set_station_parent_sync, payload.market_id, payload.parent_body_id
+        )
     if status == "unknown_station":
         raise HTTPException(status_code=404, detail="unknown station market_id")
     if status == "bad_body":
@@ -3084,6 +3219,48 @@ def _station_hunt_write_allowed(request: Request) -> bool:
     if service_key:
         return request.headers.get("X-Station-Hunt-Key") == service_key
     return request.cookies.get(_STATION_PARENT_EDIT_COOKIE) == "true"
+
+
+def _b64url_decode(value: str) -> bytes:
+    """Decode a base64url string that may have had its '=' padding stripped."""
+    padding = "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(value + padding)
+
+
+def _verify_hunt_token(token: Optional[str]) -> Optional[dict[str, Any]]:
+    """Validate a site-minted hunt token of the form
+    base64url(payload_json).base64url(hmac_sha256(payload_b64)). Returns the
+    payload dict when the HMAC matches EDGIS_STATION_HUNT_KEY and it has not
+    expired, else None.
+
+    The sysmap editor runs on the auth-free edgis subdomain, so it cannot know
+    who the player is. The authenticated site seals the trusted {cmdr, weight,
+    hunt_ref, screenshot_ref, system_id64, exp} into this token; the HMAC lets
+    EDGIS record a weighted vote as that commander without its own login. weight
+    is computed server-side on the site, so a player cannot inflate it."""
+    secret = os.environ.get(_STATION_HUNT_SERVICE_KEY_ENV)
+    if not secret or not token or "." not in token:
+        return None
+    b64_payload, _, b64_sig = token.partition(".")
+    expected = hmac.new(
+        secret.encode(), b64_payload.encode(), digestmod="sha256"
+    ).digest()
+    try:
+        got = _b64url_decode(b64_sig)
+    except Exception:
+        return None
+    if not hmac.compare_digest(expected, got):
+        return None
+    try:
+        payload = json.loads(_b64url_decode(b64_payload))
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    exp = payload.get("exp")
+    if not isinstance(exp, (int, float)) or exp < time.time():
+        return None
+    return payload
 
 
 class StationVoteRequest(BaseModel):
@@ -3232,7 +3409,18 @@ def _station_hunt_candidates_sync(
 ) -> list[dict[str, Any]]:
     """Systems with the most unconfirmed, non-excluded stations. Full-table
     aggregate; intended for the weekly picker, not a hot path."""
-    where = ["spc.market_id IS NULL", "s.is_carrier = false"]
+    # Hunt-eligible = an ORBITAL station the game never gave a parent for: no
+    # confirmed row yet, not a carrier, not planetary (settlements and planetary
+    # ports already know the body they sit on), and an empty parents chain
+    # (parents is jsonb NOT NULL DEFAULT '[]', so "no host" is a 0-length array,
+    # never NULL). Construction depots are excluded below. This is the single
+    # source of truth for eligibility; _record_hunt_vote_sync enforces the same.
+    where = [
+        "spc.market_id IS NULL",
+        "s.is_carrier = false",
+        "s.is_planetary = false",
+        "jsonb_array_length(s.parents) = 0",
+    ]
     params: list[Any] = []
     if _STATION_HUNT_EXCLUDED_TYPES:
         where.append("(s.station_type IS NULL OR s.station_type <> ALL(%s))")

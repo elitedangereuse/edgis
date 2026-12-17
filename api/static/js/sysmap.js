@@ -84,6 +84,11 @@ void (async function(){
     const loadButton = document.getElementById('load');
     const urlParams = new URLSearchParams(globalThis.location?.search || '');
     const systemFromURL = (urlParams.get('system') || '').trim();
+    // Station Hunt placement: a signed token minted by the authenticated site.
+    // Its presence turns the #163 editor into the hunt placement tool (limited
+    // to fill-only orbital stations) and is forwarded on save so EDGIS records
+    // the vote as the real commander. See _verify_hunt_token in systems.py.
+    const huntToken = (urlParams.get('hunt_token') || '').trim();
     let showStations = ['1', 'true', 'yes', 'on'].includes(
         (urlParams.get('station') ?? urlParams.get('stations') ?? '').toLowerCase()
     );
@@ -2774,13 +2779,27 @@ void (async function(){
     // dedicated cookie is set, so prod visitors (and Oracle "contraction"
     // testers) never see it. document.cookie idiom mirrors route-panel's.
     function stationParentEditEnabled(){
-        return (document.cookie || '').includes('station_parent_edit=true');
+        return huntToken !== '' || (document.cookie || '').includes('station_parent_edit=true');
+    }
+
+    // Hunt placement is fill-only + orbital: a settlement/planetary port, a
+    // carrier, a construction depot, or a station the game already parented is
+    // not editable in token mode (EDGIS enforces the same rule). The free-form
+    // editor (no token) stays unrestricted so it can also correct a bad parent.
+    function stationIsHuntEligible(station){
+        if(!station) return false;
+        if(station.is_carrier || station.is_planetary) return false;
+        const type = String(station.station_type || '');
+        if(type.includes('ConstructionDepot') || type.includes('Construction Depot')) return false;
+        const hasChain = Array.isArray(station.parents) && station.parents.length > 0;
+        return !hasChain;
     }
 
     function buildStationParentEditor(station){
         if(!stationParentEditEnabled()) return null;
         const marketId = parseStationMarketId(station?.market_id);
         if(marketId == null) return null;  // carrier stacks have no single id
+        if(huntToken !== '' && !stationIsHuntEligible(station)) return null;
 
         const section = document.createElement('section');
         section.className = 'station-parent-editor';
@@ -2845,6 +2864,8 @@ void (async function(){
                         body: JSON.stringify({
                             market_id: marketId,
                             parent_body_id: parentBodyId,
+                            // Omitted (undefined) in free-form cookie mode.
+                            hunt_token: huntToken || undefined,
                         }),
                     }
                 );
