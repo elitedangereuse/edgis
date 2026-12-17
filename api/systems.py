@@ -3005,8 +3005,13 @@ async def set_station_parent(
     Records a trusted weight-3 'freeform' submission and recomputes consensus
     (a side table the feeder never touches, so it survives ingestion).
     parent_body_id=null clears the editor's vote. Busts the /system-map Redis
-    cache for the station's system so the edit shows at once."""
-    if request.cookies.get(_STATION_PARENT_EDIT_COOKIE) != "true":
+    cache for the station's system so the edit shows at once.
+
+    Shares the Station Hunt write gate: where EDGIS_STATION_HUNT_KEY is set (prod)
+    the guessable cookie is not sufficient, so the browser editor stays dormant
+    until a later phase wires real per-CMDR trust; on staging (no key) the cookie
+    still drives it."""
+    if not _station_hunt_write_allowed(request):
         raise HTTPException(
             status_code=403, detail="station parent editing is disabled"
         )
