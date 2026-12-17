@@ -3067,7 +3067,17 @@ async def _bust_system_map_cache(
             )
 
 
+# Server-to-server auth for the Station Hunt mutating routes. When
+# EDGIS_STATION_HUNT_KEY is set (prod), the site must send it as X-Station-Hunt-Key;
+# the guessable editor cookie is NOT sufficient for voting there. When it is unset
+# (dev/staging) the gate falls back to the editor cookie so local curl tests work.
+_STATION_HUNT_SERVICE_KEY_ENV = "EDGIS_STATION_HUNT_KEY"
+
+
 def _station_hunt_write_allowed(request: Request) -> bool:
+    service_key = os.environ.get(_STATION_HUNT_SERVICE_KEY_ENV)
+    if service_key:
+        return request.headers.get("X-Station-Hunt-Key") == service_key
     return request.cookies.get(_STATION_PARENT_EDIT_COOKIE) == "true"
 
 
