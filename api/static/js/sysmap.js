@@ -2782,17 +2782,26 @@ void (async function(){
         return huntToken !== '' || (document.cookie || '').includes('station_parent_edit=true');
     }
 
-    // Hunt placement is fill-only + orbital: a settlement/planetary port, a
-    // carrier, a construction depot, or a station the game already parented is
-    // not editable in token mode (EDGIS enforces the same rule). The free-form
-    // editor (no token) stays unrestricted so it can also correct a bad parent.
+    // Orbital (in-space) station types a player places against a body. Positive
+    // allowlist, mirroring _STATION_HUNT_ORBITAL_TYPES in systems.py. Everything
+    // else (surface ports, construction depots, the mobile MegaShip, carriers)
+    // is excluded. Any inferred parent chain is just a guess, so a populated
+    // chain never disqualifies -- the player confirms or corrects it.
+    const HUNT_ORBITAL_TYPES = new Set([
+        'AsteroidBase', 'Bernal', 'Coriolis', 'Dodec', 'Ocellus', 'Orbis', 'Outpost',
+    ]);
     function stationIsHuntEligible(station){
         if(!station) return false;
-        if(station.is_carrier || station.is_planetary) return false;
-        const type = String(station.station_type || '');
-        if(type.includes('ConstructionDepot') || type.includes('Construction Depot')) return false;
-        const hasChain = Array.isArray(station.parents) && station.parents.length > 0;
-        return !hasChain;
+        return HUNT_ORBITAL_TYPES.has(String(station.station_type || ''));
+    }
+
+    // Host body id of the current (reconstructed) parent chain, i.e. the value of
+    // the first entry, e.g. [{"Planet": 5}, ...] -> 5. Null when there is none.
+    function inferredParentBodyId(station){
+        const chain = Array.isArray(station?.parents) ? station.parents : [];
+        if(!chain.length || typeof chain[0] !== 'object' || chain[0] === null) return null;
+        const value = Number(Object.values(chain[0])[0]);
+        return Number.isFinite(value) ? value : null;
     }
 
     function buildStationParentEditor(station){
@@ -2807,13 +2816,20 @@ void (async function(){
         heading.textContent = 'SET PARENT BODY (test)';
         section.appendChild(heading);
 
-        const current = station.parent_body_id_override;
-        const hasOverride = current !== undefined && current !== null;
+        const override = station.parent_body_id_override;
+        const hasOverride = override !== undefined && override !== null;
+        const inferred = inferredParentBodyId(station);
+        // Pre-select the current best guess so the player can compare it against
+        // the game: a saved override wins, else the reconstructed inferred host.
+        const current = hasOverride ? override : inferred;
+        const hasSelection = current !== undefined && current !== null;
         const status = document.createElement('p');
         status.className = 'spe-status';
         status.textContent = hasOverride
-            ? `Manual override: body ${current}`
-            : 'No override (using inferred position)';
+            ? `Confirmed parent: body ${override}`
+            : (inferred !== null
+                ? `Inferred parent: body ${inferred} (compare with the game, then Save to confirm or correct)`
+                : 'No parent inferred yet');
         section.appendChild(status);
 
         const select = document.createElement('select');
@@ -2825,13 +2841,13 @@ void (async function(){
         const starOption = document.createElement('option');
         starOption.value = '0';
         starOption.textContent = 'Primary star (0)';
-        if(hasOverride && Number(current) === 0) starOption.selected = true;
+        if(hasSelection && Number(current) === 0) starOption.selected = true;
         select.appendChild(starOption);
         currentBodyChoices.forEach(choice => {
             const option = document.createElement('option');
             option.value = String(choice.id);
             option.textContent = `${choice.name} (${choice.id})`;
-            if(hasOverride && Number(current) === choice.id) option.selected = true;
+            if(hasSelection && Number(current) === choice.id) option.selected = true;
             select.appendChild(option);
         });
         section.appendChild(select);

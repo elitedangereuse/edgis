@@ -2846,10 +2846,35 @@ def _recompute_station_confirmed(cursor: Any, market_id: int) -> None:
             """,
             (market_id, winner[0], winner[1], runner_up),
         )
+        # Write the confirmed host back into the station's own parent chain and
+        # stamp parent_source='hunt' so the feeder's arrival-distance hack can no
+        # longer overwrite it. Builds [{host_type: host_id}, *host.parents] from
+        # the confirmed body; a no-op if that body is not in the catalogue yet.
+        cursor.execute(
+            """
+            UPDATE stations s SET
+                parents = jsonb_build_array(jsonb_build_object(bt.name, b.body_id))
+                          || b.parents,
+                parent_source = 'hunt'
+            FROM bodies b
+            JOIN body_types bt ON bt.id = b.body_type_id
+            WHERE s.market_id = %s
+              AND b.system_id64 = s.system_id64
+              AND b.body_id = %s
+            """,
+            (market_id, winner[0]),
+        )
     else:
         cursor.execute(
             "DELETE FROM station_parent_confirmed "
             "WHERE market_id = %s AND NOT locked",
+            (market_id,),
+        )
+        # Consensus lost: release the feeder guard so reconstruction resumes.
+        # The stale hunt chain stays until the next sighting re-infers it.
+        cursor.execute(
+            "UPDATE stations SET parent_source = NULL "
+            "WHERE market_id = %s AND parent_source = 'hunt'",
             (market_id,),
         )
 
@@ -3011,43 +3036,33 @@ def _record_hunt_vote_sync(
     expected_system_id64: Optional[int],
 ) -> tuple[str, Optional[int], Optional[str], Optional[dict[str, Any]]]:
     """Record (or clear) one token-authenticated HUNT placement vote. Enforces
-    the token's system scope and the same fill-only, orbital eligibility as the
-    weekly candidate picker, so a player can only vote on an orbital station the
-    game never parented. A parent_body_id of None clears this commander's own
-    vote. Returns (status, system_id64, system_name, consensus) where status is
+    the token's system scope and the same orbital eligibility as the weekly
+    candidate picker: any allowlisted orbital station may be voted on, because
+    its current parent (if any) is only a reconstructed guess. A parent_body_id
+    of None clears this commander's own vote. Returns (status, system_id64,
+    system_name, consensus) where status is
     'ok' | 'unknown_station' | 'wrong_system' | 'ineligible' | 'bad_body'."""
     with _db_connection() as conn:
         cursor = conn.cursor()
         try:
             cursor.execute(
-                """
-                SELECT system_id64, is_carrier, is_planetary,
-                       jsonb_array_length(parents), station_type
-                FROM stations WHERE market_id = %s
-                """,
+                "SELECT system_id64, station_type FROM stations WHERE market_id = %s",
                 (market_id,),
             )
             row = cursor.fetchone()
             if row is None:
                 return ("unknown_station", None, None, None)
             system_id64 = int(row[0])
-            is_carrier, is_planetary, n_parents, station_type = (
-                row[1], row[2], row[3] or 0, row[4],
-            )
+            station_type = row[1]
             if (
                 expected_system_id64 is not None
                 and system_id64 != int(expected_system_id64)
             ):
                 return ("wrong_system", system_id64, None, None)
-            # Fill-only + orbital: identical predicate to
-            # _station_hunt_candidates_sync. Correcting a station that already
-            # has a game chain is the trusted free-form editor's job, not a hunt.
-            if (
-                is_carrier
-                or is_planetary
-                or n_parents > 0
-                or station_type in _STATION_HUNT_EXCLUDED_TYPES
-            ):
+            # Orbital allowlist: identical eligibility to
+            # _station_hunt_candidates_sync. The inferred parent chain never
+            # disqualifies -- confirming or correcting a guess is the whole point.
+            if station_type not in _STATION_HUNT_ORBITAL_TYPES:
                 return ("ineligible", system_id64, None, None)
 
             if parent_body_id is None:
@@ -3180,11 +3195,23 @@ async def set_station_parent(
 # squadron (Drake-Class) carriers are already is_carrier=true and filtered that
 # way; this list covers the transient colonization construction depots (both the
 # CamelCase and spaced spellings seen in the stations table).
-_STATION_HUNT_EXCLUDED_TYPES: tuple[str, ...] = (
-    "PlanetaryConstructionDepot",
-    "SpaceConstructionDepot",
-    "Planetary Construction Depot",
-    "Space Construction Depot",
+# Orbital (in-space) station types a player docks at and must place against a
+# body. This is a positive ALLOWLIST, not a blocklist: it is the single source
+# of hunt eligibility, shared by _station_hunt_candidates_sync and
+# _record_hunt_vote_sync. It deliberately excludes everything else -- surface
+# ports (CraterOutpost/CraterPort, which the is_planetary flag wrongly marks
+# non-planetary, plus every *Settlement / Surface* / Planetary* type),
+# construction depots, the mobile MegaShip, and junk (GameplayPOI). No journal
+# event carries an orbital station's parent, so every one of these is a
+# reconstructed guess until the hunt confirms it.
+_STATION_HUNT_ORBITAL_TYPES: tuple[str, ...] = (
+    "AsteroidBase",
+    "Bernal",
+    "Coriolis",
+    "Dodec",
+    "Ocellus",
+    "Orbis",
+    "Outpost",
 )
 
 
@@ -3407,24 +3434,19 @@ def _station_consensus_system_sync(
 def _station_hunt_candidates_sync(
     limit: int, min_unconfirmed: int
 ) -> list[dict[str, Any]]:
-    """Systems with the most unconfirmed, non-excluded stations. Full-table
-    aggregate; intended for the weekly picker, not a hot path."""
-    # Hunt-eligible = an ORBITAL station the game never gave a parent for: no
-    # confirmed row yet, not a carrier, not planetary (settlements and planetary
-    # ports already know the body they sit on), and an empty parents chain
-    # (parents is jsonb NOT NULL DEFAULT '[]', so "no host" is a 0-length array,
-    # never NULL). Construction depots are excluded below. This is the single
-    # source of truth for eligibility; _record_hunt_vote_sync enforces the same.
+    """Systems with the most unconfirmed orbital stations. Full-table aggregate;
+    intended for the weekly picker, not a hot path."""
+    # Hunt-eligible = any ORBITAL station not yet hunt-confirmed. No journal event
+    # carries an orbital station's parent, so every chain is a reconstructed guess
+    # (parent_source 'arrival_distance' etc.) regardless of whether parents is
+    # empty or populated -- the inferred value does NOT exclude it. Eligibility is
+    # purely: an allowlisted orbital station type with no confirmed row yet. This
+    # is the single source of truth; _record_hunt_vote_sync enforces the same.
     where = [
         "spc.market_id IS NULL",
-        "s.is_carrier = false",
-        "s.is_planetary = false",
-        "jsonb_array_length(s.parents) = 0",
+        "s.station_type = ANY(%s)",
     ]
-    params: list[Any] = []
-    if _STATION_HUNT_EXCLUDED_TYPES:
-        where.append("(s.station_type IS NULL OR s.station_type <> ALL(%s))")
-        params.append(list(_STATION_HUNT_EXCLUDED_TYPES))
+    params: list[Any] = [list(_STATION_HUNT_ORBITAL_TYPES)]
     sql = f"""
         SELECT s.system_id64, sb.name, COUNT(*) AS unconfirmed
         FROM stations s
