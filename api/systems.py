@@ -2597,10 +2597,13 @@ def fetch_system_map_from_db(
                        s.primary_economy, s.government, s.allegiance,
                        s.controlling_faction, s.controlling_faction_state,
                        s.station_state, s.last_seen_at,
-                       spo.parent_body_id AS parent_body_id_override
+                       spc.parent_body_id AS parent_body_id_override,
+                       spc.locked AS placement_locked,
+                       spc.weighted_votes AS placement_votes,
+                       spc.runner_up_votes AS placement_runner_up
                 FROM stations s
-                LEFT JOIN station_parent_overrides spo
-                       ON spo.market_id = s.market_id
+                LEFT JOIN station_parent_confirmed spc
+                       ON spc.market_id = s.market_id
                 WHERE s.system_id64 = %s
                 ORDER BY s.is_carrier, s.name, s.market_id
                 """,
@@ -2781,6 +2784,138 @@ async def system_map(
 # testers never get edit controls. Flip prod -> public later by dropping the gate.
 _STATION_PARENT_EDIT_COOKIE = "station_parent_edit"
 
+# Station Hunt consensus (design: docs/station-hunt.md). A placement confirms
+# when the summed weight of its leading parent reaches this quorum AND strictly
+# beats the runner-up. The free-form editor (#163) votes at _FREEFORM_VOTE_WEIGHT
+# so a single unopposed trusted edit instant-confirms; real per-CMDR trust weights
+# (the 50/100/200 tiers) are supplied by the site in a later phase.
+_STATION_HUNT_QUORUM = 3
+_FREEFORM_VOTE_WEIGHT = 3
+# Placeholder voter identity for the cookie-gated free-form editor until the site
+# passes the authenticated CMDR name. Kept stable so re-edits upsert one row.
+_FREEFORM_CMDR = "cookie-test"
+_STATION_HUNT_SOURCES = ("hunt", "freeform")
+
+
+def _recompute_station_confirmed(cursor: Any, market_id: int) -> None:
+    """Recompute one station's consensus from its submissions into
+    station_parent_confirmed. A LOCKED confirmed row is immutable (frozen at the
+    weekly rollover) and left untouched. Otherwise the parent with the highest
+    summed weight wins if it reaches quorum AND strictly beats the runner-up;
+    failing that, any existing unlocked confirmed row is removed (back to
+    unconfirmed). Runs inside the caller's transaction."""
+    cursor.execute(
+        "SELECT locked FROM station_parent_confirmed WHERE market_id = %s",
+        (market_id,),
+    )
+    existing = cursor.fetchone()
+    if existing is not None and existing[0]:
+        return
+
+    cursor.execute(
+        """
+        SELECT proposed_parent_body_id, SUM(weight)::int AS w
+        FROM station_parent_submissions
+        WHERE market_id = %s
+        GROUP BY proposed_parent_body_id
+        ORDER BY w DESC, proposed_parent_body_id ASC
+        LIMIT 2
+        """,
+        (market_id,),
+    )
+    tally = cursor.fetchall()
+    winner = tally[0] if tally else None
+    runner_up = tally[1][1] if len(tally) > 1 else 0
+
+    if (
+        winner is not None
+        and winner[1] >= _STATION_HUNT_QUORUM
+        and winner[1] > runner_up
+    ):
+        cursor.execute(
+            """
+            INSERT INTO station_parent_confirmed
+                (market_id, parent_body_id, weighted_votes,
+                 runner_up_votes, locked, confirmed_at)
+            VALUES (%s, %s, %s, %s, false, now())
+            ON CONFLICT (market_id) DO UPDATE SET
+                parent_body_id = EXCLUDED.parent_body_id,
+                weighted_votes = EXCLUDED.weighted_votes,
+                runner_up_votes = EXCLUDED.runner_up_votes,
+                confirmed_at = now()
+            """,
+            (market_id, winner[0], winner[1], runner_up),
+        )
+    else:
+        cursor.execute(
+            "DELETE FROM station_parent_confirmed "
+            "WHERE market_id = %s AND NOT locked",
+            (market_id,),
+        )
+
+
+def _confidence_grade(
+    confirmed: bool, locked: bool, weighted_votes: int, leading_weight: int
+) -> int:
+    """Map placement state to a 1-5 confidence grade for the sysmap pip.
+    1 = no votes, 2 = votes but short of consensus, 3 = confirmed (mutable),
+    4 = confirmed with a strong lead, 5 = locked (permanent)."""
+    if not confirmed:
+        return 2 if leading_weight > 0 else 1
+    if locked:
+        return 5
+    if weighted_votes >= 2 * _STATION_HUNT_QUORUM:
+        return 4
+    return 3
+
+
+def _read_station_consensus(cursor: Any, market_id: int) -> dict[str, Any]:
+    """Return the current consensus state for one station: the confirmed parent
+    (if any), its vote weight and lock state, the full per-parent tally, and the
+    confidence grade. Read-only."""
+    cursor.execute(
+        """
+        SELECT proposed_parent_body_id, SUM(weight)::int AS w
+        FROM station_parent_submissions
+        WHERE market_id = %s
+        GROUP BY proposed_parent_body_id
+        ORDER BY w DESC, proposed_parent_body_id ASC
+        """,
+        (market_id,),
+    )
+    tally = [
+        {"parent_body_id": row[0], "weight": row[1]}
+        for row in cursor.fetchall()
+    ]
+    leading = tally[0]["weight"] if tally else 0
+
+    cursor.execute(
+        """
+        SELECT parent_body_id, weighted_votes, runner_up_votes, locked
+        FROM station_parent_confirmed WHERE market_id = %s
+        """,
+        (market_id,),
+    )
+    confirmed = cursor.fetchone()
+    if confirmed is None:
+        return {
+            "market_id": market_id,
+            "confirmed": False,
+            "locked": False,
+            "grade": _confidence_grade(False, False, 0, leading),
+            "tally": tally,
+        }
+    return {
+        "market_id": market_id,
+        "confirmed": True,
+        "parent_body_id": confirmed[0],
+        "weighted_votes": confirmed[1],
+        "runner_up_votes": confirmed[2],
+        "locked": confirmed[3],
+        "grade": _confidence_grade(True, confirmed[3], confirmed[1], leading),
+        "tally": tally,
+    }
+
 
 class StationParentOverrideRequest(BaseModel):
     # id64 / market_id exceed JS safe-integer range only for id64; market_id is
@@ -2794,9 +2929,11 @@ class StationParentOverrideRequest(BaseModel):
 def _set_station_parent_sync(
     market_id: int, parent_body_id: Optional[int]
 ) -> tuple[str, Optional[int], Optional[str]]:
-    """Persist (or clear) a station's manual parent body. Returns a
-    (status, system_id64, system_name) tuple. status is one of:
-    'ok', 'unknown_station', 'bad_body'. The caller maps it to HTTP."""
+    """Free-form editor (#163): record (or clear) the trusted editor's placement
+    as a submission, then recompute consensus. A set is a weight-3 'freeform' vote
+    (instant-confirm when unopposed); a clear removes the editor's vote and lets
+    the remaining votes (if any) re-decide. Returns a (status, system_id64,
+    system_name) tuple: 'ok', 'unknown_station', or 'bad_body'."""
     with _db_connection() as conn:
         cursor = conn.cursor()
         try:
@@ -2811,8 +2948,9 @@ def _set_station_parent_sync(
 
             if parent_body_id is None:
                 cursor.execute(
-                    "DELETE FROM station_parent_overrides WHERE market_id = %s",
-                    (market_id,),
+                    "DELETE FROM station_parent_submissions "
+                    "WHERE market_id = %s AND cmdr = %s",
+                    (market_id, _FREEFORM_CMDR),
                 )
             else:
                 # Guard against cross-system / garbage ids. body_id 0 is the
@@ -2828,16 +2966,24 @@ def _set_station_parent_sync(
                         return ("bad_body", system_id64, None)
                 cursor.execute(
                     """
-                    INSERT INTO station_parent_overrides
-                        (market_id, parent_body_id, set_by, set_at)
-                    VALUES (%s, %s, %s, now())
-                    ON CONFLICT (market_id) DO UPDATE
-                        SET parent_body_id = EXCLUDED.parent_body_id,
-                            set_by = EXCLUDED.set_by,
-                            set_at = now()
+                    INSERT INTO station_parent_submissions
+                        (market_id, cmdr, proposed_parent_body_id,
+                         weight, source, created_at)
+                    VALUES (%s, %s, %s, %s, 'freeform', now())
+                    ON CONFLICT (market_id, cmdr) DO UPDATE SET
+                        proposed_parent_body_id = EXCLUDED.proposed_parent_body_id,
+                        weight = EXCLUDED.weight,
+                        source = 'freeform',
+                        created_at = now()
                     """,
-                    (market_id, parent_body_id, "cookie-test"),
+                    (
+                        market_id,
+                        _FREEFORM_CMDR,
+                        parent_body_id,
+                        _FREEFORM_VOTE_WEIGHT,
+                    ),
                 )
+            _recompute_station_confirmed(cursor, market_id)
             conn.commit()
 
             cursor.execute(
@@ -2856,9 +3002,10 @@ async def set_station_parent(
 ):
     """Set or clear a station's manual parent body (cookie-gated, testing).
 
-    Persists to station_parent_overrides (a side table the feeder never touches,
-    so the override survives ingestion). parent_body_id=null clears it. Busts the
-    /system-map Redis cache for the station's system so the edit shows at once."""
+    Records a trusted weight-3 'freeform' submission and recomputes consensus
+    (a side table the feeder never touches, so it survives ingestion).
+    parent_body_id=null clears the editor's vote. Busts the /system-map Redis
+    cache for the station's system so the edit shows at once."""
     if request.cookies.get(_STATION_PARENT_EDIT_COOKIE) != "true":
         raise HTTPException(
             status_code=403, detail="station parent editing is disabled"
@@ -2873,8 +3020,40 @@ async def set_station_parent(
             status_code=400,
             detail="parent_body_id is not a body in this system",
         )
-    # Bust every /system-map cache key the system could be cached under (the
-    # frontend fetches name|edsm; id64 and no-mode variants cover direct loads).
+    await _bust_system_map_cache(system_id64, system_name)
+    return {
+        "ok": True,
+        "market_id": payload.market_id,
+        "parent_body_id": payload.parent_body_id,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Station Hunt API (design: docs/station-hunt.md). The ~/ed/ site records
+# placement votes here and reads the consensus back to drive its Medals; the
+# sysmap reads the confirmed table directly. Mutating routes are gated behind the
+# same cookie as the #163 editor for staging; a later phase swaps the gate for a
+# site service credential. include_in_schema=False keeps them out of public docs.
+# ---------------------------------------------------------------------------
+
+# Station types never offered as hunt targets or Medal-eligible. Fleet and
+# squadron (Drake-Class) carriers are already is_carrier=true and filtered that
+# way; this list covers the transient colonization construction depots (both the
+# CamelCase and spaced spellings seen in the stations table).
+_STATION_HUNT_EXCLUDED_TYPES: tuple[str, ...] = (
+    "PlanetaryConstructionDepot",
+    "SpaceConstructionDepot",
+    "Planetary Construction Depot",
+    "Space Construction Depot",
+)
+
+
+async def _bust_system_map_cache(
+    system_id64: int, system_name: Optional[str]
+) -> None:
+    """Bust every /system-map cache key a system could be cached under. The
+    frontend fetches name|edsm; the id64 and no-mode variants cover direct
+    loads. A cache miss here can never take the endpoint down."""
     bust_keys = {f"{system_id64}|edsm", f"{system_id64}|None"}
     if system_name:
         bust_keys.add(f"{system_name}|edsm")
@@ -2886,11 +3065,297 @@ async def set_station_parent(
             logger.warning(
                 "system_map cache bust failed for %s", key, exc_info=True
             )
-    return {
-        "ok": True,
-        "market_id": payload.market_id,
-        "parent_body_id": payload.parent_body_id,
-    }
+
+
+def _station_hunt_write_allowed(request: Request) -> bool:
+    return request.cookies.get(_STATION_PARENT_EDIT_COOKIE) == "true"
+
+
+class StationVoteRequest(BaseModel):
+    market_id: int = Field(..., ge=0)
+    cmdr: str = Field(..., min_length=1, max_length=64)
+    proposed_parent_body_id: int = Field(..., ge=0, le=32767)
+    # Voter trust weight (the site's 50/100/200 tiers). 1 = untrusted.
+    weight: int = Field(1, ge=1, le=1000)
+    source: str = Field("hunt", max_length=16)
+    hunt_ref: Optional[str] = Field(None, max_length=128)
+    screenshot_ref: Optional[str] = Field(None, max_length=512)
+
+
+class StationLockRequest(BaseModel):
+    # Lock by explicit market_ids, by every station touched in a hunt_ref, or
+    # all currently-confirmed unlocked placements (lock_all). Exactly one.
+    market_ids: Optional[list[int]] = None
+    hunt_ref: Optional[str] = Field(None, max_length=128)
+    lock_all: bool = False
+
+
+def _record_station_vote_sync(
+    payload: StationVoteRequest,
+) -> tuple[str, Optional[int], Optional[str], Optional[dict[str, Any]]]:
+    """Upsert one placement vote and recompute consensus. Returns
+    (status, system_id64, system_name, consensus) where status is
+    'ok' | 'unknown_station' | 'bad_body'."""
+    source = payload.source if payload.source in _STATION_HUNT_SOURCES else "hunt"
+    with _db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT system_id64 FROM stations WHERE market_id = %s",
+                (payload.market_id,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return ("unknown_station", None, None, None)
+            system_id64 = int(row[0])
+            # body_id 0 is the primary star (valid fallback host, may lack a
+            # bodies row); any other id must be a real body in this system.
+            if payload.proposed_parent_body_id != 0:
+                cursor.execute(
+                    "SELECT 1 FROM bodies "
+                    "WHERE system_id64 = %s AND body_id = %s LIMIT 1",
+                    (system_id64, payload.proposed_parent_body_id),
+                )
+                if cursor.fetchone() is None:
+                    return ("bad_body", system_id64, None, None)
+            cursor.execute(
+                """
+                INSERT INTO station_parent_submissions
+                    (market_id, cmdr, proposed_parent_body_id, weight,
+                     source, hunt_ref, screenshot_ref, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, now())
+                ON CONFLICT (market_id, cmdr) DO UPDATE SET
+                    proposed_parent_body_id = EXCLUDED.proposed_parent_body_id,
+                    weight = EXCLUDED.weight,
+                    source = EXCLUDED.source,
+                    hunt_ref = EXCLUDED.hunt_ref,
+                    screenshot_ref = EXCLUDED.screenshot_ref,
+                    created_at = now()
+                """,
+                (
+                    payload.market_id,
+                    payload.cmdr,
+                    payload.proposed_parent_body_id,
+                    payload.weight,
+                    source,
+                    payload.hunt_ref,
+                    payload.screenshot_ref,
+                ),
+            )
+            _recompute_station_confirmed(cursor, payload.market_id)
+            consensus = _read_station_consensus(cursor, payload.market_id)
+            conn.commit()
+            cursor.execute(
+                "SELECT name FROM systems_big WHERE id64 = %s", (system_id64,)
+            )
+            name_row = cursor.fetchone()
+            return ("ok", system_id64, name_row[0] if name_row else None, consensus)
+        finally:
+            cursor.close()
+
+
+def _station_consensus_market_sync(
+    market_id: int,
+) -> Optional[dict[str, Any]]:
+    """Consensus for one station, or None if the station is unknown."""
+    with _db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT 1 FROM stations WHERE market_id = %s LIMIT 1",
+                (market_id,),
+            )
+            if cursor.fetchone() is None:
+                return None
+            return _read_station_consensus(cursor, market_id)
+        finally:
+            cursor.close()
+
+
+def _station_consensus_system_sync(
+    name_or_id: str,
+) -> Optional[dict[str, Any]]:
+    """Consensus for every station in a system (by name or id64), or None if the
+    system is unknown / has no stations."""
+    with _db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            if name_or_id.lstrip("-").isdigit():
+                cursor.execute(
+                    "SELECT id64, name FROM systems_big WHERE id64 = %s",
+                    (int(name_or_id),),
+                )
+            else:
+                cursor.execute(
+                    "SELECT id64, name FROM systems_big WHERE name = %s",
+                    (name_or_id,),
+                )
+            system_row = cursor.fetchone()
+            if system_row is None:
+                return None
+            system_id64 = int(system_row[0])
+            cursor.execute(
+                "SELECT market_id FROM stations WHERE system_id64 = %s "
+                "ORDER BY market_id",
+                (system_id64,),
+            )
+            market_ids = [int(r[0]) for r in cursor.fetchall()]
+            stations = [
+                _read_station_consensus(cursor, mid) for mid in market_ids
+            ]
+            return {
+                "system_id64": system_id64,
+                "name": system_row[1],
+                "stations": stations,
+            }
+        finally:
+            cursor.close()
+
+
+def _station_hunt_candidates_sync(
+    limit: int, min_unconfirmed: int
+) -> list[dict[str, Any]]:
+    """Systems with the most unconfirmed, non-excluded stations. Full-table
+    aggregate; intended for the weekly picker, not a hot path."""
+    where = ["spc.market_id IS NULL", "s.is_carrier = false"]
+    params: list[Any] = []
+    if _STATION_HUNT_EXCLUDED_TYPES:
+        where.append("(s.station_type IS NULL OR s.station_type <> ALL(%s))")
+        params.append(list(_STATION_HUNT_EXCLUDED_TYPES))
+    sql = f"""
+        SELECT s.system_id64, sb.name, COUNT(*) AS unconfirmed
+        FROM stations s
+        JOIN systems_big sb ON sb.id64 = s.system_id64
+        LEFT JOIN station_parent_confirmed spc ON spc.market_id = s.market_id
+        WHERE {" AND ".join(where)}
+        GROUP BY s.system_id64, sb.name
+        HAVING COUNT(*) >= %s
+        ORDER BY unconfirmed DESC, s.system_id64 ASC
+        LIMIT %s
+    """
+    params.extend([min_unconfirmed, limit])
+    with _db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(sql, tuple(params))
+            return [
+                {
+                    "system_id64": r[0],
+                    "name": r[1],
+                    "unconfirmed_stations": r[2],
+                }
+                for r in cursor.fetchall()
+            ]
+        finally:
+            cursor.close()
+
+
+def _lock_station_placements_sync(payload: StationLockRequest) -> int:
+    """Freeze confirmed placements (weekly rollover). Returns the number of rows
+    locked, or -1 if no selector was given."""
+    with _db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            if payload.market_ids:
+                cursor.execute(
+                    "UPDATE station_parent_confirmed SET locked = true "
+                    "WHERE market_id = ANY(%s) AND NOT locked",
+                    (list(payload.market_ids),),
+                )
+            elif payload.hunt_ref:
+                cursor.execute(
+                    """
+                    UPDATE station_parent_confirmed SET locked = true
+                    WHERE NOT locked AND market_id IN (
+                        SELECT DISTINCT market_id
+                        FROM station_parent_submissions WHERE hunt_ref = %s
+                    )
+                    """,
+                    (payload.hunt_ref,),
+                )
+            elif payload.lock_all:
+                cursor.execute(
+                    "UPDATE station_parent_confirmed SET locked = true "
+                    "WHERE NOT locked"
+                )
+            else:
+                return -1
+            locked = cursor.rowcount
+            conn.commit()
+            return locked
+        finally:
+            cursor.close()
+
+
+@app.post("/station-hunt/vote", include_in_schema=False)
+async def station_hunt_vote(payload: StationVoteRequest, request: Request):
+    """Record one placement vote and return the post-vote consensus."""
+    if not _station_hunt_write_allowed(request):
+        raise HTTPException(
+            status_code=403, detail="station hunt voting is disabled"
+        )
+    status, system_id64, system_name, consensus = await _run_db_task(
+        _record_station_vote_sync, payload
+    )
+    if status == "unknown_station":
+        raise HTTPException(status_code=404, detail="unknown station market_id")
+    if status == "bad_body":
+        raise HTTPException(
+            status_code=400,
+            detail="proposed_parent_body_id is not a body in this system",
+        )
+    await _bust_system_map_cache(system_id64, system_name)
+    return {"ok": True, "consensus": consensus}
+
+
+@app.get("/station-hunt/consensus", include_in_schema=False)
+async def station_hunt_consensus(
+    market_id: Optional[int] = None, name_or_id: Optional[str] = None
+):
+    """Consensus for one station (market_id) or a whole system (name_or_id)."""
+    if market_id is not None:
+        consensus = await _run_db_task(_station_consensus_market_sync, market_id)
+        if consensus is None:
+            raise HTTPException(
+                status_code=404, detail="unknown station market_id"
+            )
+        return consensus
+    if name_or_id:
+        result = await _run_db_task(_station_consensus_system_sync, name_or_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="unknown system")
+        return result
+    raise HTTPException(
+        status_code=400, detail="provide market_id or name_or_id"
+    )
+
+
+@app.get("/station-hunt/candidates", include_in_schema=False)
+async def station_hunt_candidates(limit: int = 25, min_unconfirmed: int = 1):
+    """Systems with the most unconfirmed, non-excluded stations, for the weekly
+    target picker."""
+    limit = max(1, min(limit, 200))
+    min_unconfirmed = max(1, min_unconfirmed)
+    rows = await _run_db_task(
+        _station_hunt_candidates_sync, limit, min_unconfirmed
+    )
+    return {"candidates": rows}
+
+
+@app.post("/station-hunt/lock", include_in_schema=False)
+async def station_hunt_lock(payload: StationLockRequest, request: Request):
+    """Freeze confirmed placements at the weekly rollover."""
+    if not _station_hunt_write_allowed(request):
+        raise HTTPException(
+            status_code=403, detail="station hunt locking is disabled"
+        )
+    locked = await _run_db_task(_lock_station_placements_sync, payload)
+    if locked < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="provide market_ids, hunt_ref, or lock_all",
+        )
+    return {"ok": True, "locked": locked}
 
 
 # Not an HTTP route any more: the public "refresh system from Spansh" button was

@@ -147,6 +147,70 @@ def test_fetch_system_map_includes_station_parents(monkeypatch):
     assert "parents" in cursor.executed[1][0]
 
 
+# --- Station Hunt consensus (docs/station-hunt.md) --------------------------
+
+
+def test_confidence_grade_levels():
+    q = systems._STATION_HUNT_QUORUM
+    assert systems._confidence_grade(False, False, 0, 0) == 1
+    assert systems._confidence_grade(False, False, 0, 2) == 2
+    assert systems._confidence_grade(True, False, q, q) == 3
+    assert systems._confidence_grade(True, False, 2 * q, 2 * q) == 4
+    assert systems._confidence_grade(True, True, q, q) == 5
+
+
+def test_recompute_confirms_clear_plurality():
+    # one parent with weight >= quorum and no rival -> INSERT a confirmed row
+    cur = _CursorStub(first=None, rows=[(14, systems._STATION_HUNT_QUORUM)])
+    systems._recompute_station_confirmed(cur, 999)
+    sql = " ".join(q for q, _ in cur.executed)
+    assert "INSERT INTO station_parent_confirmed" in sql
+    assert "DELETE FROM station_parent_confirmed" not in sql
+
+
+def test_recompute_below_quorum_clears():
+    cur = _CursorStub(first=None, rows=[(14, systems._STATION_HUNT_QUORUM - 1)])
+    systems._recompute_station_confirmed(cur, 999)
+    sql = " ".join(q for q, _ in cur.executed)
+    assert "DELETE FROM station_parent_confirmed" in sql
+    assert "INSERT INTO station_parent_confirmed" not in sql
+
+
+def test_recompute_tie_has_no_clear_plurality():
+    # equal leaders: winner must STRICTLY beat the runner-up, so no confirm
+    w = systems._STATION_HUNT_QUORUM
+    cur = _CursorStub(first=None, rows=[(14, w), (7, w)])
+    systems._recompute_station_confirmed(cur, 999)
+    sql = " ".join(q for q, _ in cur.executed)
+    assert "DELETE FROM station_parent_confirmed" in sql
+    assert "INSERT INTO station_parent_confirmed" not in sql
+
+
+def test_recompute_leaves_locked_row_untouched():
+    cur = _CursorStub(first=(True,), rows=[(14, 99)])
+    systems._recompute_station_confirmed(cur, 999)
+    assert len(cur.executed) == 1
+    assert "SELECT locked" in cur.executed[0][0]
+
+
+def test_read_consensus_unconfirmed_reports_tally():
+    cur = _CursorStub(first=None, rows=[(14, 2)])
+    out = systems._read_station_consensus(cur, 999)
+    assert out["confirmed"] is False
+    assert out["grade"] == 2
+    assert out["tally"] == [{"parent_body_id": 14, "weight": 2}]
+
+
+def test_read_consensus_confirmed_locked():
+    cur = _CursorStub(first=(14, 2 * systems._STATION_HUNT_QUORUM, 0, True),
+                      rows=[(14, 2 * systems._STATION_HUNT_QUORUM)])
+    out = systems._read_station_consensus(cur, 999)
+    assert out["confirmed"] is True
+    assert out["parent_body_id"] == 14
+    assert out["locked"] is True
+    assert out["grade"] == 5
+
+
 def test_get_neighbors_radius_too_large():
     response = client.get(
         "/neighbors",
