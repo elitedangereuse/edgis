@@ -408,7 +408,7 @@ def simulate_fuel(jumps, params: "FuelParams", start_fuel: Optional[float] = Non
         fuel -= cost
         fuel_cons -= cost_cons
         fuel_after.append(fuel)
-        if is_refuel_landing(j):
+        if params.has_scoop and is_refuel_landing(j):
             fuel = params.tank_size
             fuel_cons = params.tank_size
             refuels += 1
@@ -552,7 +552,7 @@ def enforce_fuel_safety(
         d = float(leg.get("distance_jumped", 0.0) or 0.0)
         # A refuel landing = scoopable primary OR a neutron with a scoopable
         # companion in supercruise range (in-highway refuel, no divert jump).
-        landing_scoop = is_refuel_landing(leg)
+        landing_scoop = params.has_scoop and is_refuel_landing(leg)
         if d > 1e-9:
             mult = boost_mult if leg.get("type") == "boost" else 1.0
             reach_now = params.jump_range(fuel) * mult
@@ -564,7 +564,7 @@ def enforce_fuel_safety(
             # the tank will REALLY hold after this jump.
             cost_acc = min(params.fuel_cost(d, facc, mult), maxf)
             after = facc - cost_acc
-            breaks_margin = (not landing_scoop) and after < reserve - 1e-9
+            breaks_margin = params.has_scoop and (not landing_scoop) and after < reserve - 1e-9
             if breaks_margin and after >= floor - 1e-9 and _reaches_refuel(
                 legs, li, after, params, maxf, boost_mult, floor
             ):
@@ -586,7 +586,7 @@ def enforce_fuel_safety(
                 reach = params.jump_range(facc)
                 s = _nearest_scoopable(
                     fetch_scoopable_near, cur["pos"], reach, is_locked
-                )
+                ) if params.has_scoop else None
                 s_pos = None if s is None else (
                     float(s[0]), float(s[1]), float(s[2])
                 )
@@ -764,7 +764,7 @@ def annotate_leg_fuel(legs, params: "FuelParams", start_fuel: Optional[float] = 
     tank, jumps shorter). Mutates ``legs`` in place."""
     fuel = params.tank_size if start_fuel is None else float(start_fuel)
     maxf = params.max_fuel_per_jump
-    landing = [is_refuel_landing(leg) for leg in legs]
+    landing = [params.has_scoop and is_refuel_landing(leg) for leg in legs]
     for i, leg in enumerate(legs):
         d = float(leg.get("distance_jumped", 0.0) or 0.0)
         used = 0.0
