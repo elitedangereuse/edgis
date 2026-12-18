@@ -256,6 +256,26 @@ def test_enforce_fuel_safety_respects_permit_lock():
     assert info["safe"] is False
 
 
+def test_no_fuel_scoop_never_refuels():
+    # Without a fuel scoop no star refuels: the scooping route strands, the
+    # enforcer can't divert, no leg is marked for refuel, and a route the tank
+    # covers alone stays safe (no divert reserve to keep without a scoop).
+    p = fsd.parse_loadout(COBRA_SLEF.replace(
+        ',{"Slot":"Slot02_Size4","Item":"int_fuelscoop_size4_class5"}', ""))
+    assert p.has_scoop is False
+    legs = [_jump(55, neutron=(i % 4 != 3), spectral="N" if i % 4 != 3 else "K")
+            for i in range(40)]
+    assert fsd.fuel_report(legs, p)["stranded"] is True
+    fsd.annotate_leg_fuel(legs, p)
+    assert not any(leg["must_refuel"] for leg in legs)
+    chain, dst = _neutron_chain(20, step=230.0)
+    info = fsd.enforce_fuel_safety(chain, (0.0, 0.0, 0.0), dst, p, _scoop_fetch())[1]
+    assert info["safe"] is False and info["scoop_stops"] == 0
+    chain, dst = _neutron_chain(12, step=230.0)  # lands with ~1.8 t, under 3.2
+    info = fsd.enforce_fuel_safety(chain, (0.0, 0.0, 0.0), dst, p, _scoop_fetch())[1]
+    assert info["safe"] is True and info["scoop_stops"] == 0
+
+
 def test_spansh_params_injection_flag_tracks_inject_mult():
     params = fsd.parse_loadout(COBRA_SLEF)
     off = fsd.spansh_params(params, 4.0, 1.0)
