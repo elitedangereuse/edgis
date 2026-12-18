@@ -2974,9 +2974,17 @@ void (async function(){
             ${pads ? `<li><span class="label">Pads:</span> ${escapeHtml(pads)}</li>` : ''}
             ${station.primary_economy ? `<li><span class="label">Economy:</span> ${escapeHtml(station.primary_economy)}</li>` : ''}
             ${station.allegiance ? `<li><span class="label">Allegiance:</span> ${escapeHtml(station.allegiance)}</li>` : ''}
-          </ul></section>${services.length ? `<section><h2>SERVICES</h2><ul class="station-services">${services.map(service => `<li>${escapeHtml(service)}</li>`).join('')}</ul></section>` : ''}`;
+          </ul></section>`;
+        // Place the parent editor directly under the STATION details, above the
+        // long SERVICES list, so the placement controls are in view without a
+        // scroll when a hunt target is selected.
         const parentEditor = buildStationParentEditor(station);
         if(parentEditor) card.appendChild(parentEditor);
+        if(services.length){
+            const servicesSection = document.createElement('section');
+            servicesSection.innerHTML = `<h2>SERVICES</h2><ul class="station-services">${services.map(service => `<li>${escapeHtml(service)}</li>`).join('')}</ul>`;
+            card.appendChild(servicesSection);
+        }
         infoPanel.innerHTML = '';
         infoPanel.appendChild(card);
         infoPanel.style.display = 'block';
