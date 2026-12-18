@@ -1810,6 +1810,7 @@ function renderRoute(r) {
 function routeGalaxyAsideHtml() {
   return `<aside class="route-galaxy-aside">
     <div class="route-galaxy-cap">Route map <span class="route-galaxy-exp">experimental</span></div>
+    <canvas class="route-galaxy-overview" width="150" height="178" role="img" aria-label="Where this route sits in the whole galaxy, top-down, framed by a box"></canvas>
     <canvas class="route-galaxy" width="280" height="840" role="img" aria-label="This route zoomed on a top-down view of the galaxy, start to destination"></canvas>
   </aside>`;
 }
@@ -1912,6 +1913,51 @@ function drawRouteGalaxy(r) {
       const p = px(legs[currentProgIdx].x, legs[currentProgIdx].z);
       ctx.beginPath(); ctx.arc(p.px, p.py, 4.5 * dpr, 0, Math.PI * 2); ctx.fillStyle = "#eaf3ff"; ctx.fill();
       ctx.beginPath(); ctx.arc(p.px, p.py, 8.5 * dpr, 0, Math.PI * 2); ctx.lineWidth = 2.4 * dpr; ctx.strokeStyle = "#60c3ff"; ctx.stroke();
+    }
+    // Overview: the WHOLE galaxy top-down with a box around this route and a
+    // funnel down to the zoomed strip, so the detail below reads as "this patch,
+    // magnified". Same heightmap and SPAN/CORE mapping as the detail, un-rotated.
+    const ov = aside && aside.querySelector(".route-galaxy-overview");
+    if (ov && ov.getContext) {
+      const octx = ov.getContext("2d");
+      const mapPx = Math.round(cssW * dpr);           // square galaxy map
+      const funnelPx = Math.round(26 * dpr);          // callout funnel under it
+      ov.style.width = cssW + "px"; ov.style.height = (cssW + 26) + "px";
+      ov.width = mapPx; ov.height = mapPx + funnelPx;
+      const OW = ov.width, OH = ov.height;
+      // galactic (x,z) -> overview pixels (whole heightmap fills the square)
+      const ox = (x) => (x - CORE.x + SPAN / 2) / SPAN * OW;
+      const oy = (z) => (CORE.z + SPAN / 2 - z) / SPAN * mapPx;
+      octx.clearRect(0, 0, OW, OH);
+      octx.imageSmoothingEnabled = true; octx.globalAlpha = 0.9;
+      octx.drawImage(img, 0, 0, OW, mapPx); octx.globalAlpha = 1;
+      // the route itself, tiny, for context at galaxy scale
+      octx.lineWidth = 1.5 * dpr; octx.lineJoin = "round";
+      octx.beginPath(); octx.moveTo(ox(start.x), oy(start.z));
+      legs.forEach((j) => octx.lineTo(ox(j.x), oy(j.z)));
+      octx.strokeStyle = "rgba(96,195,255,.85)"; octx.stroke();
+      octx.beginPath(); octx.arc(ox(0), oy(0), 2 * dpr, 0, Math.PI * 2); octx.fillStyle = "#cfe0f5"; octx.fill();   // Sol anchor
+      octx.beginPath(); octx.arc(ox(start.x), oy(start.z), 2.4 * dpr, 0, Math.PI * 2); octx.fillStyle = "#8fe3ff"; octx.fill();
+      octx.beginPath(); octx.arc(ox(end.x), oy(end.z), 2.4 * dpr, 0, Math.PI * 2); octx.fillStyle = "#fa6d00"; octx.fill();
+      // un-rotated galactic bbox of the route, padded, with a visible-size floor
+      const gxs = [start.x, ...legs.map((j) => j.x)], gzs = [start.z, ...legs.map((j) => j.z)];
+      const gMinX = Math.min(...gxs), gMaxX = Math.max(...gxs), gMinZ = Math.min(...gzs), gMaxZ = Math.max(...gzs);
+      const padLy = Math.max(gMaxX - gMinX, gMaxZ - gMinZ) * 0.08 + 150;
+      let rx0 = ox(gMinX - padLy), rx1 = ox(gMaxX + padLy);
+      let ry0 = oy(gMaxZ + padLy), ry1 = oy(gMinZ - padLy);   // oy flips z: higher z -> smaller y
+      const minBox = 10 * dpr;
+      if (rx1 - rx0 < minBox) { const c = (rx0 + rx1) / 2; rx0 = c - minBox / 2; rx1 = c + minBox / 2; }
+      if (ry1 - ry0 < minBox) { const c = (ry0 + ry1) / 2; ry0 = c - minBox / 2; ry1 = c + minBox / 2; }
+      // funnel from the box corners down to the full-width strip below
+      octx.beginPath();
+      octx.moveTo(rx0, ry1); octx.lineTo(0, OH); octx.lineTo(OW, OH); octx.lineTo(rx1, ry1); octx.closePath();
+      octx.fillStyle = "rgba(250,109,0,.06)"; octx.fill();
+      octx.beginPath(); octx.moveTo(rx0, ry1); octx.lineTo(0, OH);
+      octx.moveTo(rx1, ry1); octx.lineTo(OW, OH);
+      octx.strokeStyle = "rgba(250,109,0,.5)"; octx.lineWidth = 1.2 * dpr; octx.stroke();
+      // the bounding box
+      octx.fillStyle = "rgba(250,109,0,.10)"; octx.fillRect(rx0, ry0, rx1 - rx0, ry1 - ry0);
+      octx.strokeStyle = "#fa6d00"; octx.lineWidth = 1.6 * dpr; octx.strokeRect(rx0, ry0, rx1 - rx0, ry1 - ry0);
     }
   };
   img.onerror = () => {};
