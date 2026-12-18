@@ -86,12 +86,11 @@
 #panel-route .route-galaxy-exp { padding:1px 7px; border:1px solid rgba(250,109,0,.5); border-radius:999px; color:#f6bd82; font-size:10px; letter-spacing:.06em; }
 #panel-route .route-galaxy { width:100%; height:auto; display:block; border:1px solid var(--line); border-radius:10px;
   background:#05070d; box-shadow:0 0 0 1px rgba(134,183,215,.15), 0 0 24px rgba(20,44,78,.4); }
-/* Whole-galaxy overview above the zoomed strip: the box + funnel tie the two
-   together, so the detail reads as "this patch of the galaxy, magnified". The
-   small bottom margin keeps the funnel visually flowing into the strip. */
-#panel-route .route-galaxy-overview { width:100%; height:auto; display:block; margin:0 0 4px;
-  border:1px solid var(--line); border-radius:10px; background:#05070d;
-  box-shadow:0 0 0 1px rgba(134,183,215,.15), 0 0 24px rgba(20,44,78,.4); }
+/* Whole-galaxy overview above the zoomed strip (JS absolutely positions it so its
+   bottom meets the first results row = the strip's top). The segments-view box +
+   funnel tie the two together: the detail reads as "this patch, magnified". */
+#panel-route .route-galaxy-overview { display:block; border:1px solid var(--line); border-radius:10px;
+  background:#05070d; box-shadow:0 0 0 1px rgba(134,183,215,.15), 0 0 24px rgba(20,44,78,.4); }
 /* Not enough side gutter (narrow window): hide the experimental map rather than
    reflowing it under the table. */
 @media (max-width:1150px) {
