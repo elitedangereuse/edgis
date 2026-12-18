@@ -89,7 +89,9 @@ void (async function(){
     // to fill-only orbital stations) and is forwarded on save so EDGIS records
     // the vote as the real commander. See _verify_hunt_token in systems.py.
     const huntToken = (urlParams.get('hunt_token') || '').trim();
-    let showStations = ['1', 'true', 'yes', 'on'].includes(
+    // Stations are shown by default (station=1 implied); only an explicit off
+    // value (station=0/false/no/off) hides them.
+    let showStations = !['0', 'false', 'no', 'off'].includes(
         (urlParams.get('station') ?? urlParams.get('stations') ?? '').toLowerCase()
     );
     let showCarriers = ['1', 'true', 'yes', 'on'].includes(
@@ -1842,7 +1844,10 @@ void (async function(){
             image.setAttribute('y', -iconSize / 2);
             image.setAttribute('preserveAspectRatio', 'xMidYMid meet');
             image.setAttribute(
-                'class', n.unresolvedStationHost ? 'station-icon unresolved' : 'station-icon'
+                'class',
+                n.unresolvedStationHost
+                    ? 'station-icon unresolved'
+                    : 'station-icon' + stationHuntClass(n.station)
             );
             image.setAttribute('aria-label', n.name || 'Station');
             const iconPath = `/static/assets/${icon}`;
@@ -1854,7 +1859,10 @@ void (async function(){
         const marker = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         marker.setAttribute('d', 'M 0,-4 L 4,0 L 0,4 L -4,0 Z');
         marker.setAttribute(
-            'class', n.unresolvedStationHost ? 'station-marker unresolved' : 'station-marker'
+            'class',
+            n.unresolvedStationHost
+                ? 'station-marker unresolved'
+                : 'station-marker' + stationHuntClass(n.station)
         );
         marker.setAttribute('aria-label', n.name || 'Station');
         group.appendChild(marker);
@@ -2795,6 +2803,19 @@ void (async function(){
         return HUNT_ORBITAL_TYPES.has(String(station.station_type || ''));
     }
 
+    // Icon-tint class for a station's hunt placement state (design note
+    // station-hunt-design.md: yellow = unconfirmed, white = confirmed). Only
+    // orbital hunt targets are tinted; everything else keeps its default icon.
+    // Confirmed = a consensus/override parent exists (parent_body_id_override).
+    function stationHuntClass(station){
+        // Hunt-scoped: only tint while the placement editor is armed (a hunt token
+        // is present). Ordinary visitors to the public system map see no change.
+        if(huntToken === '') return '';
+        if(!stationIsHuntEligible(station)) return '';
+        const override = station ? station.parent_body_id_override : null;
+        return (override !== undefined && override !== null) ? ' hunt-confirmed' : ' hunt-unconfirmed';
+    }
+
     // Host body id of the current (reconstructed) parent chain, i.e. the value of
     // the first entry, e.g. [{"Planet": 5}, ...] -> 5. Null when there is none.
     function inferredParentBodyId(station){
@@ -2892,8 +2913,19 @@ void (async function(){
                     clearButton.disabled = false;
                     return;
                 }
-                // Backend busts the /system-map cache, so a reload re-attaches
-                // the station under the new host and redraws (re-selecting it).
+                // A hunt-token save is one weighted ballot: it does not change the
+                // map until consensus confirms, so re-rendering here would only wipe
+                // the editor and the commander's selection with no visible result.
+                // Keep the editor, confirm the vote landed, and allow a correction.
+                if(huntToken !== '' && parentBodyId !== null){
+                    const label = Number(parentBodyId) === 0 ? 'the primary star' : `body ${parentBodyId}`;
+                    status.textContent = `Vote recorded for ${label}. Thanks, Commander!`;
+                    saveButton.disabled = false;
+                    return;
+                }
+                // Free-form override (or a cleared vote): the map changes now, so
+                // reload to re-attach the station under its new host and redraw
+                // (re-selecting it). Backend busts the /system-map cache first.
                 if(currentSystemName){
                     await renderSystem(currentSystemName, { stationId: marketId });
                 }

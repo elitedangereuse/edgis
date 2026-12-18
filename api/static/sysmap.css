@@ -172,12 +172,21 @@ svg .station-marker {
     cursor: pointer;
 }
 svg .station-marker.carrier { fill: #d6a65c; }
-svg .station-marker.unresolved { fill: #e24b4b; }
+svg .station-marker.unresolved,
+svg .station-marker.hunt-unconfirmed { fill: #e24b4b; }
 svg image.station-icon { filter: drop-shadow(0 0 3px rgba(110, 242, 237, 0.45)); }
-svg image.station-icon.unresolved {
+/* Station Hunt unconfirmed reuses the "unresolved host" amber so every uncertain
+   station reads consistently across the map (design: station-hunt-design.md).
+   Confirmed placements read white, like a settled station. */
+svg image.station-icon.unresolved,
+svg image.station-icon.hunt-unconfirmed {
     filter: invert(18%) sepia(95%) saturate(3010%) hue-rotate(347deg) brightness(93%) contrast(89%)
         drop-shadow(0 0 3px rgba(226, 75, 75, 0.7));
 }
+svg image.station-icon.hunt-confirmed {
+    filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.65));
+}
+svg .station-marker.hunt-confirmed { fill: #ffffff; }
 svg .titlePowerSeparator{
     font-size: .7rem;
     fill: #d4d4d4;
