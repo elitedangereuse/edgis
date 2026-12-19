@@ -3475,6 +3475,61 @@ def _station_hunt_candidates_sync(
             cursor.close()
 
 
+def _station_hunt_cmdr_submissions_sync(
+    cmdr: str, limit: int
+) -> list[dict[str, Any]]:
+    """Every station a commander has placed a vote on, joined to the station type
+    (for the Medal art) and the current confirmed/locked state. Drives the site's
+    station-hunt Medals board on the profile. Read-only, one query."""
+    sql = """
+        SELECT sub.market_id, s.name AS station_name, s.station_type,
+               s.system_id64, sb.name AS system_name,
+               sub.proposed_parent_body_id, sub.created_at,
+               spc.parent_body_id AS confirmed_parent_body_id, spc.locked
+        FROM station_parent_submissions sub
+        JOIN stations s ON s.market_id = sub.market_id
+        JOIN systems_big sb ON sb.id64 = s.system_id64
+        LEFT JOIN station_parent_confirmed spc ON spc.market_id = sub.market_id
+        WHERE sub.cmdr = %s
+        ORDER BY sub.created_at DESC
+        LIMIT %s
+    """
+    with _db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(sql, (cmdr, limit))
+            rows = []
+            for r in cursor.fetchall():
+                proposed = r[5]
+                confirmed_parent = r[7]
+                locked = bool(r[8])
+                confirmed = confirmed_parent is not None
+                matches = confirmed and confirmed_parent == proposed
+                # Medal vocabulary mirrors the sysmap: white once the hunt has
+                # concluded (locked) on the parent this commander proposed; yellow
+                # ("unconfirmed") while the week is live or their guess did not win.
+                state = "confirmed" if (locked and matches) else "unconfirmed"
+                rows.append(
+                    {
+                        "market_id": r[0],
+                        "station_name": r[1] or "",
+                        "station_type": r[2],
+                        "system_id64": r[3],
+                        "system_name": r[4],
+                        "proposed_parent_body_id": proposed,
+                        "created_at": r[6].isoformat() if r[6] else None,
+                        "confirmed": confirmed,
+                        "locked": locked,
+                        "confirmed_parent_body_id": confirmed_parent,
+                        "matches_confirmed": matches,
+                        "state": state,
+                    }
+                )
+            return rows
+        finally:
+            cursor.close()
+
+
 def _lock_station_placements_sync(payload: StationLockRequest) -> int:
     """Freeze confirmed placements (weekly rollover). Returns the number of rows
     locked, or -1 if no selector was given."""
@@ -3565,6 +3620,21 @@ async def station_hunt_candidates(limit: int = 25, min_unconfirmed: int = 1):
         _station_hunt_candidates_sync, limit, min_unconfirmed
     )
     return {"candidates": rows}
+
+
+@app.get("/station-hunt/cmdr-submissions", include_in_schema=False)
+async def station_hunt_cmdr_submissions(cmdr: str, limit: int = 500):
+    """Every station a commander has placed, with type and confirmation state,
+    for the site's station-hunt Medals board. Read-only; no auth (the site passes
+    the viewed commander name and the data is not sensitive)."""
+    cmdr = cmdr.strip()
+    if not cmdr:
+        raise HTTPException(status_code=400, detail="cmdr is required")
+    limit = max(1, min(limit, 1000))
+    rows = await _run_db_task(
+        _station_hunt_cmdr_submissions_sync, cmdr, limit
+    )
+    return {"cmdr": cmdr, "submissions": rows}
 
 
 @app.post("/station-hunt/lock", include_in_schema=False)
