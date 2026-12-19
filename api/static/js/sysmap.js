@@ -2834,7 +2834,7 @@ void (async function(){
         const section = document.createElement('section');
         section.className = 'station-parent-editor';
         const heading = document.createElement('h2');
-        heading.textContent = 'SET PARENT BODY (test)';
+        heading.textContent = 'SET PARENT BODY';
         section.appendChild(heading);
 
         const override = station.parent_body_id_override;
