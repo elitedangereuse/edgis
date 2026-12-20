@@ -172,12 +172,21 @@ svg .station-marker {
     cursor: pointer;
 }
 svg .station-marker.carrier { fill: #d6a65c; }
-svg .station-marker.unresolved { fill: #e24b4b; }
+svg .station-marker.unresolved,
+svg .station-marker.hunt-unconfirmed { fill: #e24b4b; }
 svg image.station-icon { filter: drop-shadow(0 0 3px rgba(110, 242, 237, 0.45)); }
-svg image.station-icon.unresolved {
+/* Station Hunt unconfirmed reuses the "unresolved host" amber so every uncertain
+   station reads consistently across the map (design: station-hunt-design.md).
+   Confirmed placements read white, like a settled station. */
+svg image.station-icon.unresolved,
+svg image.station-icon.hunt-unconfirmed {
     filter: invert(18%) sepia(95%) saturate(3010%) hue-rotate(347deg) brightness(93%) contrast(89%)
         drop-shadow(0 0 3px rgba(226, 75, 75, 0.7));
 }
+svg image.station-icon.hunt-confirmed {
+    filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.65));
+}
+svg .station-marker.hunt-confirmed { fill: #ffffff; }
 svg .titlePowerSeparator{
     font-size: .7rem;
     fill: #d4d4d4;
@@ -760,4 +769,45 @@ footer .credit img {
     min-width: 180px;
     max-width: 360px;
   }
+}
+
+/* Cookie-gated station parent-body editor (#163, testing). */
+.station-parent-editor {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.15);
+}
+.station-parent-editor .spe-status {
+    margin: 4px 0;
+    font-size: 0.85em;
+    opacity: 0.85;
+}
+.station-parent-editor .spe-select {
+    width: 100%;
+    margin: 4px 0 8px;
+    padding: 4px;
+    background: rgba(0, 0, 0, 0.35);
+    color: inherit;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 4px;
+}
+.station-parent-editor .spe-buttons {
+    display: flex;
+    gap: 8px;
+}
+.station-parent-editor .spe-buttons button {
+    flex: 1;
+    padding: 5px 8px;
+    cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.08);
+    color: inherit;
+}
+.station-parent-editor .spe-buttons button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.station-parent-editor .spe-buttons .spe-save {
+    background: rgba(120, 180, 255, 0.25);
 }

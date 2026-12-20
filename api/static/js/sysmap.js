@@ -67,6 +67,11 @@ void (async function(){
     let selectedNodeGroup = null;
     let selectedBodyNode = null;
     let selectionMarkerEl = null;
+    // Current-system state for the cookie-gated station parent editor (#163).
+    // currentBodyChoices: [{id, name}] of the loaded system's bodies, offered
+    // as parent options; currentSystemName drives the post-save reload.
+    let currentSystemName = null;
+    let currentBodyChoices = [];
     let sysmapCssCache = null;
     let baryLayerGroup = null;
     let baryBracketLayer = null;
@@ -79,7 +84,14 @@ void (async function(){
     const loadButton = document.getElementById('load');
     const urlParams = new URLSearchParams(globalThis.location?.search || '');
     const systemFromURL = (urlParams.get('system') || '').trim();
-    let showStations = ['1', 'true', 'yes', 'on'].includes(
+    // Station Hunt placement: a signed token minted by the authenticated site.
+    // Its presence turns the #163 editor into the hunt placement tool (limited
+    // to fill-only orbital stations) and is forwarded on save so EDGIS records
+    // the vote as the real commander. See _verify_hunt_token in systems.py.
+    const huntToken = (urlParams.get('hunt_token') || '').trim();
+    // Stations are shown by default (station=1 implied); only an explicit off
+    // value (station=0/false/no/off) hides them.
+    let showStations = !['0', 'false', 'no', 'off'].includes(
         (urlParams.get('station') ?? urlParams.get('stations') ?? '').toLowerCase()
     );
     let showCarriers = ['1', 'true', 'yes', 'on'].includes(
@@ -1019,6 +1031,14 @@ void (async function(){
         }
         updateUrlState(resolvedSystemName, requestedBodyId, requestedStationId);
 
+        // Capture current-system state for the station parent editor (#163).
+        currentSystemName = resolvedSystemName;
+        currentBodyChoices = (Array.isArray(bodyData) ? bodyData : [])
+            .filter(b => b && b.body_id !== undefined && b.body_id !== null
+                && !isRingNode(b))
+            .map(b => ({ id: Number(b.body_id), name: b.body_name || `Body ${b.body_id}` }))
+            .sort((a, b) => a.id - b.id);
+
         const { nodes, roots, dataQualityWarnings } = SysmapRoots.buildSystemTree(
             bodyData, [...stations, ...carriers], surfaceStations
         );
@@ -1824,7 +1844,10 @@ void (async function(){
             image.setAttribute('y', -iconSize / 2);
             image.setAttribute('preserveAspectRatio', 'xMidYMid meet');
             image.setAttribute(
-                'class', n.unresolvedStationHost ? 'station-icon unresolved' : 'station-icon'
+                'class',
+                n.unresolvedStationHost
+                    ? 'station-icon unresolved'
+                    : 'station-icon' + stationHuntClass(n.station)
             );
             image.setAttribute('aria-label', n.name || 'Station');
             const iconPath = `/static/assets/${icon}`;
@@ -1836,7 +1859,10 @@ void (async function(){
         const marker = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         marker.setAttribute('d', 'M 0,-4 L 4,0 L 0,4 L -4,0 Z');
         marker.setAttribute(
-            'class', n.unresolvedStationHost ? 'station-marker unresolved' : 'station-marker'
+            'class',
+            n.unresolvedStationHost
+                ? 'station-marker unresolved'
+                : 'station-marker' + stationHuntClass(n.station)
         );
         marker.setAttribute('aria-label', n.name || 'Station');
         group.appendChild(marker);
@@ -2757,6 +2783,172 @@ void (async function(){
         infoPanel.style.display = 'block';
     }
 
+    // #163 (testing): the manual parent-body editor is revealed only when the
+    // dedicated cookie is set, so prod visitors (and Oracle "contraction"
+    // testers) never see it. document.cookie idiom mirrors route-panel's.
+    function stationParentEditEnabled(){
+        return huntToken !== '' || (document.cookie || '').includes('station_parent_edit=true');
+    }
+
+    // Orbital (in-space) station types a player places against a body. Positive
+    // allowlist, mirroring _STATION_HUNT_ORBITAL_TYPES in systems.py. Everything
+    // else (surface ports, construction depots, the mobile MegaShip, carriers)
+    // is excluded. Any inferred parent chain is just a guess, so a populated
+    // chain never disqualifies -- the player confirms or corrects it.
+    const HUNT_ORBITAL_TYPES = new Set([
+        'AsteroidBase', 'Bernal', 'Coriolis', 'Dodec', 'Ocellus', 'Orbis', 'Outpost',
+    ]);
+    function stationIsHuntEligible(station){
+        if(!station) return false;
+        return HUNT_ORBITAL_TYPES.has(String(station.station_type || ''));
+    }
+
+    // Icon-tint class for a station's hunt placement state (design note
+    // station-hunt-design.md: yellow = unconfirmed, white = confirmed). Only
+    // orbital hunt targets are tinted; everything else keeps its default icon.
+    // Confirmed = a consensus/override parent exists (parent_body_id_override).
+    function stationHuntClass(station){
+        // Hunt-scoped: only tint while the placement editor is armed (a hunt token
+        // is present). Ordinary visitors to the public system map see no change.
+        if(huntToken === '') return '';
+        if(!stationIsHuntEligible(station)) return '';
+        const override = station ? station.parent_body_id_override : null;
+        return (override !== undefined && override !== null) ? ' hunt-confirmed' : ' hunt-unconfirmed';
+    }
+
+    // Host body id of the current (reconstructed) parent chain, i.e. the value of
+    // the first entry, e.g. [{"Planet": 5}, ...] -> 5. Null when there is none.
+    function inferredParentBodyId(station){
+        const chain = Array.isArray(station?.parents) ? station.parents : [];
+        if(!chain.length || typeof chain[0] !== 'object' || chain[0] === null) return null;
+        const value = Number(Object.values(chain[0])[0]);
+        return Number.isFinite(value) ? value : null;
+    }
+
+    function buildStationParentEditor(station){
+        if(!stationParentEditEnabled()) return null;
+        const marketId = parseStationMarketId(station?.market_id);
+        if(marketId == null) return null;  // carrier stacks have no single id
+        if(huntToken !== '' && !stationIsHuntEligible(station)) return null;
+
+        const section = document.createElement('section');
+        section.className = 'station-parent-editor';
+        const heading = document.createElement('h2');
+        heading.textContent = 'SET PARENT BODY';
+        section.appendChild(heading);
+
+        const override = station.parent_body_id_override;
+        const hasOverride = override !== undefined && override !== null;
+        const inferred = inferredParentBodyId(station);
+        // Pre-select the current best guess so the player can compare it against
+        // the game: a saved override wins, else the reconstructed inferred host.
+        const current = hasOverride ? override : inferred;
+        const hasSelection = current !== undefined && current !== null;
+        const status = document.createElement('p');
+        status.className = 'spe-status';
+        status.textContent = hasOverride
+            ? `Confirmed parent: body ${override}`
+            : (inferred !== null
+                ? `Inferred parent: body ${inferred} (compare with the game, then Save to confirm or correct)`
+                : 'No parent inferred yet');
+        section.appendChild(status);
+
+        const select = document.createElement('select');
+        select.className = 'spe-select';
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = 'Choose a parent body...';
+        select.appendChild(placeholder);
+        const starOption = document.createElement('option');
+        starOption.value = '0';
+        starOption.textContent = 'Primary star (0)';
+        if(hasSelection && Number(current) === 0) starOption.selected = true;
+        select.appendChild(starOption);
+        currentBodyChoices.forEach(choice => {
+            const option = document.createElement('option');
+            option.value = String(choice.id);
+            option.textContent = `${choice.name} (${choice.id})`;
+            if(hasSelection && Number(current) === choice.id) option.selected = true;
+            select.appendChild(option);
+        });
+        section.appendChild(select);
+
+        const buttons = document.createElement('div');
+        buttons.className = 'spe-buttons';
+        const saveButton = document.createElement('button');
+        saveButton.type = 'button';
+        saveButton.className = 'spe-save';
+        saveButton.textContent = 'Save';
+        const clearButton = document.createElement('button');
+        clearButton.type = 'button';
+        clearButton.className = 'spe-clear';
+        clearButton.textContent = 'Clear';
+        clearButton.disabled = !hasOverride;
+        buttons.appendChild(saveButton);
+        buttons.appendChild(clearButton);
+        section.appendChild(buttons);
+
+        const postOverride = async (parentBodyId) => {
+            saveButton.disabled = true;
+            clearButton.disabled = true;
+            status.textContent = 'Saving...';
+            try {
+                const res = await fetch(
+                    `${sameHostBaseUrl}/system-map/station-parent`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            market_id: marketId,
+                            parent_body_id: parentBodyId,
+                            // Omitted (undefined) in free-form cookie mode.
+                            hunt_token: huntToken || undefined,
+                        }),
+                    }
+                );
+                if(!res.ok){
+                    const detail = await res.json().catch(() => ({}));
+                    status.textContent = `Failed: ${detail.detail || res.status}`;
+                    saveButton.disabled = false;
+                    clearButton.disabled = false;
+                    return;
+                }
+                // A hunt-token save is one weighted ballot: it does not change the
+                // map until consensus confirms, so re-rendering here would only wipe
+                // the editor and the commander's selection with no visible result.
+                // Keep the editor, confirm the vote landed, and allow a correction.
+                if(huntToken !== '' && parentBodyId !== null){
+                    const label = Number(parentBodyId) === 0 ? 'the primary star' : `body ${parentBodyId}`;
+                    status.textContent = `Vote recorded for ${label}. Thanks, Commander!`;
+                    saveButton.disabled = false;
+                    return;
+                }
+                // Free-form override (or a cleared vote): the map changes now, so
+                // reload to re-attach the station under its new host and redraw
+                // (re-selecting it). Backend busts the /system-map cache first.
+                if(currentSystemName){
+                    await renderSystem(currentSystemName, { stationId: marketId });
+                }
+            } catch(err){
+                console.error('station parent save failed', err);
+                status.textContent = 'Failed (network).';
+                saveButton.disabled = false;
+                clearButton.disabled = false;
+            }
+        };
+
+        saveButton.addEventListener('click', () => {
+            if(select.value === ''){
+                status.textContent = 'Pick a body first.';
+                return;
+            }
+            postOverride(Number(select.value));
+        });
+        clearButton.addEventListener('click', () => postOverride(null));
+
+        return section;
+    }
+
     function renderStationInfo(station){
         if(!infoPanel || !station) return;
         const card = document.createElement('article');
@@ -2782,7 +2974,17 @@ void (async function(){
             ${pads ? `<li><span class="label">Pads:</span> ${escapeHtml(pads)}</li>` : ''}
             ${station.primary_economy ? `<li><span class="label">Economy:</span> ${escapeHtml(station.primary_economy)}</li>` : ''}
             ${station.allegiance ? `<li><span class="label">Allegiance:</span> ${escapeHtml(station.allegiance)}</li>` : ''}
-          </ul></section>${services.length ? `<section><h2>SERVICES</h2><ul class="station-services">${services.map(service => `<li>${escapeHtml(service)}</li>`).join('')}</ul></section>` : ''}`;
+          </ul></section>`;
+        // Place the parent editor directly under the STATION details, above the
+        // long SERVICES list, so the placement controls are in view without a
+        // scroll when a hunt target is selected.
+        const parentEditor = buildStationParentEditor(station);
+        if(parentEditor) card.appendChild(parentEditor);
+        if(services.length){
+            const servicesSection = document.createElement('section');
+            servicesSection.innerHTML = `<h2>SERVICES</h2><ul class="station-services">${services.map(service => `<li>${escapeHtml(service)}</li>`).join('')}</ul>`;
+            card.appendChild(servicesSection);
+        }
         infoPanel.innerHTML = '';
         infoPanel.appendChild(card);
         infoPanel.style.display = 'block';

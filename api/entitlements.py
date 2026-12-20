@@ -18,6 +18,7 @@ need no change when that lands.
 
 from __future__ import annotations
 
+import contextvars
 import hmac
 import json
 import logging
@@ -31,6 +32,15 @@ from typing import Optional
 from fastapi import HTTPException, Request
 
 logger = logging.getLogger(__name__)
+
+# Per-request site-login CMDR name, set by the entitlement dependency so the
+# route trace can attribute a plot to a logged-in commander (member) vs a keyed
+# caller vs an anonymous plot, without threading it through every trace call.
+# Read by systems._log_route_trace. ContextVars propagate through the request's
+# async context (traces are logged there, not from the solve threadpool).
+trace_cmdr: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "trace_cmdr", default=None
+)
 
 PATREON_URL = os.getenv(
     "PATREON_URL", "https://www.patreon.com/cw/EliteDangereuse"
@@ -432,15 +442,24 @@ def require_entitlement(feature_key: str):
         feature = FEATURES[feature_key]
         provided = _extract_key(request)
         if is_public(feature):
-            # After public, auth isn't required; still label a provided key so
-            # the trace can attribute the request when one is sent.
+            # After public, auth isn't required, but still attribute the request
+            # for the trace. ``caller`` stays the KEY LABEL only (empty when no
+            # key); the site-login CMDR goes in its own ``cmdr`` field so the
+            # trace can tell a logged-in member from a keyed caller from an
+            # anonymous plot. resolve_patron is free when the caller isn't logged
+            # in (no cookie -> None, no network) and cached per token otherwise.
+            patron = await _resolve_patron(request) or {}
+            trace_cmdr.set(patron.get("name"))
             return {
                 "via": "public",
                 "feature": feature_key,
                 "caller": resolve_key_label(provided),
+                "cmdr": patron.get("name"),
+                "tier": patron.get("tier"),
             }
         # Local key check first (no network); then the patron identity call.
         if _key_is_valid(provided):
+            trace_cmdr.set(None)
             return {
                 "via": "key",
                 "feature": feature_key,
@@ -456,18 +475,22 @@ def require_entitlement(feature_key: str):
                     feature, _caller_levels(patron)
                 )
                 if your_wave is not None and _now() >= your_wave:
+                    trace_cmdr.set(patron.get("name"))
                     return {
                         "via": "patron",
                         "feature": feature_key,
                         "tier": patron.get("tier"),
                         "caller": patron.get("name"),
+                        "cmdr": patron.get("name"),
                     }
             elif patron.get("entitled"):  # legacy: no wave schedule
+                trace_cmdr.set(patron.get("name"))
                 return {
                     "via": "patron",
                     "feature": feature_key,
                     "tier": patron.get("tier"),
                     "caller": patron.get("name"),
+                    "cmdr": patron.get("name"),
                 }
         detail = {
             "error": "patron_only",
