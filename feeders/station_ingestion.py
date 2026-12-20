@@ -17,7 +17,7 @@ EXCLUDED_MARKET_IDS = frozenset({127000000, 127000256, 127000512})
 STATION_UPSERT = """
     INSERT INTO stations (
         market_id, system_id64, body_id, body_name, attachment_source,
-        parents,
+        parents, parent_source,
         name, station_type, is_carrier, is_planetary,
         distance_from_arrival_ls, latitude, longitude,
         large_pads, medium_pads, small_pads, services, economies,
@@ -26,7 +26,7 @@ STATION_UPSERT = """
         location_updated_at, details_updated_at, last_seen_at, last_source
     ) VALUES (
         %(market_id)s, %(system_id64)s, %(body_id)s, %(body_name)s,
-        %(attachment_source)s, %(parents)s::jsonb,
+        %(attachment_source)s, %(parents)s::jsonb, %(parent_source)s,
         %(name)s, %(station_type)s, %(is_carrier)s,
         %(is_planetary)s, %(distance_from_arrival_ls)s, %(latitude)s,
         %(longitude)s, %(large_pads)s, %(medium_pads)s, %(small_pads)s,
@@ -50,6 +50,9 @@ STATION_UPSERT = """
             WHEN EXCLUDED.location_updated_at >= COALESCE(stations.location_updated_at, '-infinity'::timestamptz)
             THEN EXCLUDED.attachment_source ELSE stations.attachment_source END,
         parents = CASE
+            -- A hunt-confirmed parent is ground truth; never let the
+            -- arrival-distance reconstruction hack overwrite it.
+            WHEN stations.parent_source = 'hunt' THEN stations.parents
             WHEN jsonb_array_length(EXCLUDED.parents) > 0
              AND (
                  stations.parents IS NULL
@@ -57,6 +60,15 @@ STATION_UPSERT = """
                  OR EXCLUDED.location_updated_at >= COALESCE(stations.location_updated_at, '-infinity'::timestamptz)
              )
             THEN EXCLUDED.parents ELSE stations.parents END,
+        parent_source = CASE
+            WHEN stations.parent_source = 'hunt' THEN 'hunt'
+            WHEN jsonb_array_length(EXCLUDED.parents) > 0
+             AND (
+                 stations.parents IS NULL
+                 OR stations.parents = '[]'::jsonb
+                 OR EXCLUDED.location_updated_at >= COALESCE(stations.location_updated_at, '-infinity'::timestamptz)
+             )
+            THEN EXCLUDED.parent_source ELSE stations.parent_source END,
         location_updated_at = GREATEST(stations.location_updated_at, EXCLUDED.location_updated_at),
         name = CASE
             WHEN EXCLUDED.details_updated_at >= COALESCE(stations.details_updated_at, '-infinity'::timestamptz)
@@ -271,6 +283,7 @@ def station_from_spansh(
             else "spansh_body_name" if source_body_name else "unresolved"
         ),
         "parents": _json_dumps(parents if isinstance(parents, list) else []),
+        "parent_source": "spansh_dump" if parents else None,
         "name": str(name),
         "station_type": str(station_type),
         "is_carrier": _is_carrier(station_type),
@@ -360,6 +373,7 @@ def station_from_spansh_api(record: dict[str, Any]) -> dict[str, Any] | None:
         "body_name": normalize_token(record.get("body_name")),
         "attachment_source": "spansh_station_api",
         "parents": _json_dumps([]),
+        "parent_source": None,
         "name": name.strip(),
         "station_type": station_type.strip(),
         "is_carrier": _is_carrier(station_type),
@@ -416,6 +430,7 @@ def station_from_eddn(message: dict[str, Any]) -> dict[str, Any] | None:
         "body_name": body_name,
         "attachment_source": "eddn_body_id" if body_id is not None else "unresolved",
         "parents": _json_dumps([]),
+        "parent_source": None,
         "name": str(name),
         "station_type": str(station_type),
         "is_carrier": _is_carrier(station_type),
@@ -517,6 +532,9 @@ def reconstruct_station_parents(
         return False
     station["parents"] = _json_dumps(parents)
     station["_parent_resolution"] = resolution
+    # Trace how this chain was inferred so the Station Hunt can later replace it
+    # and the feeder can tell a reconstructed guess from a hunt-confirmed value.
+    station["parent_source"] = (resolution or {}).get("source")
     return True
 
 

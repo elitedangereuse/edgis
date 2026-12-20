@@ -147,6 +147,99 @@ def test_fetch_system_map_includes_station_parents(monkeypatch):
     assert "parents" in cursor.executed[1][0]
 
 
+# --- Station Hunt consensus (docs/station-hunt.md) --------------------------
+
+
+def test_confidence_grade_levels():
+    q = systems._STATION_HUNT_QUORUM
+    assert systems._confidence_grade(False, False, 0, 0) == 1
+    assert systems._confidence_grade(False, False, 0, 2) == 2
+    assert systems._confidence_grade(True, False, q, q) == 3
+    assert systems._confidence_grade(True, False, 2 * q, 2 * q) == 4
+    assert systems._confidence_grade(True, True, q, q) == 5
+
+
+def test_recompute_confirms_clear_plurality():
+    # one parent with weight >= quorum and no rival -> INSERT a confirmed row
+    cur = _CursorStub(first=None, rows=[(14, systems._STATION_HUNT_QUORUM)])
+    systems._recompute_station_confirmed(cur, 999)
+    sql = " ".join(q for q, _ in cur.executed)
+    assert "INSERT INTO station_parent_confirmed" in sql
+    assert "DELETE FROM station_parent_confirmed" not in sql
+
+
+def test_recompute_below_quorum_clears():
+    cur = _CursorStub(first=None, rows=[(14, systems._STATION_HUNT_QUORUM - 1)])
+    systems._recompute_station_confirmed(cur, 999)
+    sql = " ".join(q for q, _ in cur.executed)
+    assert "DELETE FROM station_parent_confirmed" in sql
+    assert "INSERT INTO station_parent_confirmed" not in sql
+
+
+def test_recompute_tie_has_no_clear_plurality():
+    # equal leaders: winner must STRICTLY beat the runner-up, so no confirm
+    w = systems._STATION_HUNT_QUORUM
+    cur = _CursorStub(first=None, rows=[(14, w), (7, w)])
+    systems._recompute_station_confirmed(cur, 999)
+    sql = " ".join(q for q, _ in cur.executed)
+    assert "DELETE FROM station_parent_confirmed" in sql
+    assert "INSERT INTO station_parent_confirmed" not in sql
+
+
+def test_recompute_leaves_locked_row_untouched():
+    cur = _CursorStub(first=(True,), rows=[(14, 99)])
+    systems._recompute_station_confirmed(cur, 999)
+    assert len(cur.executed) == 1
+    assert "SELECT locked" in cur.executed[0][0]
+
+
+def test_read_consensus_unconfirmed_reports_tally():
+    cur = _CursorStub(first=None, rows=[(14, 2)])
+    out = systems._read_station_consensus(cur, 999)
+    assert out["confirmed"] is False
+    assert out["grade"] == 2
+    assert out["tally"] == [{"parent_body_id": 14, "weight": 2}]
+
+
+def test_read_consensus_confirmed_locked():
+    cur = _CursorStub(first=(14, 2 * systems._STATION_HUNT_QUORUM, 0, True),
+                      rows=[(14, 2 * systems._STATION_HUNT_QUORUM)])
+    out = systems._read_station_consensus(cur, 999)
+    assert out["confirmed"] is True
+    assert out["parent_body_id"] == 14
+    assert out["locked"] is True
+    assert out["grade"] == 5
+
+
+def test_cmdr_submissions_sync_maps_medal_state(monkeypatch):
+    import datetime as _dt
+
+    ts = _dt.datetime(2026, 12, 19, 12, 0, tzinfo=_dt.timezone.utc)
+    # columns: market_id, station_name, station_type, system_id64, system_name,
+    #          proposed_parent_body_id, created_at, confirmed_parent_body_id, locked
+    rows = [
+        (111, "Jameson Memorial", "Ocellus", 1234, "Shinrarta", 5, ts, 5, True),   # locked + matches -> confirmed
+        (222, "Watson Station", "Coriolis", 1234, "Shinrarta", 3, ts, 3, False),   # matches but unlocked -> unconfirmed
+        (333, "Lone Outpost", "Orbis", 1234, "Shinrarta", 7, ts, None, False),     # no confirmed row -> unconfirmed
+        (444, "Wrong Guess", "Outpost", 1234, "Shinrarta", 9, ts, 2, True),        # locked but guess lost -> unconfirmed
+    ]
+    _patch_db(monkeypatch, rows=rows)
+    out = systems._station_hunt_cmdr_submissions_sync("CMDR Test", 500)
+    assert [r["market_id"] for r in out] == [111, 222, 333, 444]
+    assert [r["state"] for r in out] == [
+        "confirmed", "unconfirmed", "unconfirmed", "unconfirmed"
+    ]
+    assert out[0]["matches_confirmed"] is True and out[0]["confirmed"] is True
+    assert out[2]["confirmed"] is False
+    assert out[3]["matches_confirmed"] is False  # locked, but a different parent won
+    assert out[0]["created_at"] == ts.isoformat()
+
+
+def test_cmdr_submissions_endpoint_requires_cmdr():
+    response = client.get("/station-hunt/cmdr-submissions", params={"cmdr": "  "})
+    assert response.status_code == 400
+
+
 def test_get_neighbors_radius_too_large():
     response = client.get(
         "/neighbors",
