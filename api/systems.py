@@ -863,6 +863,16 @@ TOTAL_SYSTEMS_QUERY = """
       AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 """
 
+# Same fast planner-estimate trick (pg_class.reltuples) for the bodies table, so
+# the public "known bodies" counter never runs a full COUNT(*) on a huge table.
+TOTAL_BODIES_QUERY = """
+    SELECT c.reltuples::bigint AS total_bodies
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relname IN ('bodies')
+      AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+"""
+
 
 @cached(
     cache=RedisCache,
@@ -887,6 +897,32 @@ def _fetch_total_systems_from_db_sync() -> int:
 
     if not row or row[0] is None:
         raise RuntimeError("Total systems count unavailable")
+    return int(row[0])
+
+
+@cached(
+    cache=RedisCache,
+    endpoint=REDIS_HOST,
+    port=REDIS_PORT,
+    ttl=ONE_DAY_SECONDS,
+    namespace="stats_total_bodies",
+    serializer=PickleSerializer(),
+)
+async def fetch_total_bodies_from_db() -> int:
+    return await _run_db_task(_fetch_total_bodies_from_db_sync)
+
+
+def _fetch_total_bodies_from_db_sync() -> int:
+    with _db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(TOTAL_BODIES_QUERY)
+            row = cursor.fetchone()
+        finally:
+            cursor.close()
+
+    if not row or row[0] is None:
+        raise RuntimeError("Total bodies count unavailable")
     return int(row[0])
 
 
@@ -2638,6 +2674,27 @@ _bodies_cache = RedisCache(
     serializer=PickleSerializer(),
 )
 
+# Persistent, cross-worker "routes plotted" tally. One Redis key (INCRBY), so it
+# survives restarts and sums across workers. increment() maps to Redis INCRBY and
+# ignores the serializer, so reads use increment(key, 0) to fetch the current
+# value (creating it at 0 if absent) without a serializer round-trip. Best-effort
+# everywhere: a Redis outage must never affect a plot or the stats endpoint.
+_stats_cache = RedisCache(
+    endpoint=REDIS_HOST,
+    port=REDIS_PORT,
+    namespace="edgis:stats:",
+    serializer=PickleSerializer(),
+)
+_ROUTES_PLOTTED_KEY = "routes_plotted"
+
+
+async def _bump_routes_plotted() -> None:
+    """Count one successfully served plot. Never raises."""
+    try:
+        await _stats_cache.increment(_ROUTES_PLOTTED_KEY, 1)
+    except Exception:  # pragma: no cover - a counter must not break a plot
+        pass
+
 
 async def _fetch_bodies_cached(
     name_or_id: str, mode: Optional[str], body_id: Optional[int]
@@ -4101,6 +4158,40 @@ async def get_total_systems():
         raise HTTPException(
             status_code=500, detail="Failed to retrieve total systems"
         ) from exc
+
+
+@app.get("/stats/total-bodies")
+async def get_total_bodies():
+    try:
+        total = await fetch_total_bodies_from_db()
+        return {"total_bodies": total}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail="Failed to retrieve total bodies"
+        ) from exc
+
+
+@app.get("/stats/routes-plotted")
+async def get_routes_plotted():
+    """Running total of routes the plotter has served (Redis INCRBY tally).
+    Best-effort: returns 0 if the counter is unavailable rather than erroring,
+    so a public greeting widget never shows a failure."""
+    try:
+        # increment by 0 reads the current value (and creates it at 0 if absent)
+        # without touching the serializer.
+        total = await _stats_cache.increment(_ROUTES_PLOTTED_KEY, 0)
+    except Exception:
+        total = 0
+    return {"routes_plotted": int(total or 0)}
+
+
+@app.get("/stats/neutrons")
+async def get_neutrons():
+    """Count of neutron stars resident in the plotter's boosting index. Reads the
+    in-memory index size (no DB), 0 while the index is still warming."""
+    idx = _neutron_index
+    count = getattr(idx, "count", 0) if idx is not None else 0
+    return {"neutrons": int(count or 0)}
 
 
 from fastapi.staticfiles import StaticFiles
@@ -5752,6 +5843,7 @@ async def plot_route(
     # the cache). This is the fallback for pre-existing cache entries written
     # before that change: a no-op (zero DB) once every neutron leg has it.
     await _annotate_primary_star(result)
+    await _bump_routes_plotted()
     return result
 
 
@@ -5870,6 +5962,7 @@ async def plot_route_post(
                 duration_s=round(time.monotonic() - _t0, 3),
                 access=access.get("via"), caller=access.get("caller"),
             )
+            await _bump_routes_plotted()
             return _oracle
         # Offload attempted but the pod declined (503: not an oracle route) or was
         # unreachable -> trace the attempt so the panel shows offload TRIES, not just
@@ -6065,6 +6158,7 @@ async def plot_route_post(
     # Fallback for pre-change cache entries; a no-op once legs are baked in
     # (fresh solves annotate inside _solve_route_cached, before the cache write).
     await _annotate_primary_star(result)
+    await _bump_routes_plotted()
     return result
 
 
