@@ -4950,6 +4950,13 @@ async def _resolve_endpoint_info(value: str) -> dict:
     id64 of a hand-authored system -- ``uncertainty`` is the per-axis error in
     ly) or ``coords`` (the user typed ``x, y, z``). 404 if nothing matches."""
 
+    # Collapse internal whitespace runs (and trim). A stray double space from a
+    # copy/paste or typo otherwise makes a valid system unresolvable: neither the
+    # DB exact-match (LOWER(name)=LOWER(%s)) nor the EDTS boxel parser tolerates
+    # it (verified: "NGC 6530 Sector ZE-X b2-0" resolves, the double-spaced form
+    # 404s). No real system name carries an intentional double space.
+    value = " ".join(value.split())
+
     coords = _parse_coords_query(value)
     if coords is not None:
         if not all(
@@ -5192,6 +5199,10 @@ def _log_route_trace(kind: str, **fields: Any) -> None:
     api/route_trace.jsonl, rotated at 5 MB x3). ``ts`` is ISO 8601 UTC."""
 
     try:
+        if "cmdr" not in fields:
+            cmdr = entitlements.trace_cmdr.get()
+            if cmdr:
+                fields["cmdr"] = cmdr
         ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         _route_trace_logger.info(
             json.dumps({"ts": ts, "kind": kind, **fields})
@@ -5783,12 +5794,9 @@ def import_ship(req: ShipImportRequest):
     """Parse an EDSY/SLEF loadout into a display summary (no solve): the UI
     uses it to auto-fill the jump range and show tank/scoop on paste.
 
-    Public (no entitlement): this is a pure loadout parser, not the gated
-    route-plot feature. Gating it blocked the demo ship from loading and SLEF
-    paste preview for not-yet-entitled users during early access, while plotting
-    (POST /route) stays gated -- so a demo ship now loads and shows its range,
-    and the clean early-access message appears at plot time, not as a confusing
-    "couldn't load the demo ship" error."""
+    Public (no entitlement): a pure loadout parser, not the gated route-plot
+    feature. Gating it blocked the demo ship + SLEF paste preview during early
+    access; plotting (POST /route) stays gated."""
     params = fsd.parse_loadout(req.loadout, req.cargo)
     if params is None:
         raise HTTPException(

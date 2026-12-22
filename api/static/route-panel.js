@@ -1515,6 +1515,13 @@ function autoProgressOn() { return (localStorage.getItem(AUTOPROG_LS) ?? "1") ==
 function autoCopyOn() { return (localStorage.getItem(AUTOCOPY_LS) ?? "1") === "1"; }
 // The collapsible Automation section remembers open/closed (default open).
 function autoSectionOpen() { return (localStorage.getItem(AUTO_SECTION_LS) ?? "1") === "1"; }
+// #29 experimental route map (beta): OPT-IN for everyone, off by default. Toggle
+// lives in the results summary-actions row ("Galaxy map"), persisted here.
+const ROUTEMAP_LS = "edgis_route_map";
+function mapOn() { return localStorage.getItem(ROUTEMAP_LS) === "1"; }
+// The CMDR's current waypoint index (the at-cmdr row), -1 when off-route / unknown;
+// drives the "you are here" marker and the travelled/remaining split on the map.
+let currentProgIdx = -1;
 function normSys(s) { return (s || "").trim().toLowerCase(); }
 function progBoxes() { return [...$("out").querySelectorAll(".done-box")]; }
 // Tick boxes 0..idx (union with current ticks), mark idx as the CMDR's position.
@@ -1529,8 +1536,12 @@ function markProgressTo(idx) {
     tr && tr.classList.toggle("at-cmdr", k === idx);
   });
   if (changed) saveDone();
+  currentProgIdx = idx;
+  refreshRouteGalaxy();   // move the "you are here" marker + travelled/remaining split
   return changed;
 }
+// Redraw the experimental map after progress changes (done ticks, CMDR position).
+function refreshRouteGalaxy() { if (mapOn() && lastOurs) drawRouteGalaxy(lastOurs); }
 async function syncProgressFromFrontier(opts = {}) {
   if (!capiAvailable) return;
   _lastProgSyncAt = Date.now();      // debounces the focus/visibilitychange re-reads
@@ -1549,6 +1560,7 @@ async function syncProgressFromFrontier(opts = {}) {
     const idx = boxes.findIndex((b) => normSys(b.dataset.sys) === normSys(sys));
     if (idx < 0) {
       boxes.forEach((b) => { const tr = b.closest("tr"); tr && tr.classList.remove("at-cmdr"); });
+      currentProgIdx = -1; refreshRouteGalaxy();
       if (status) status.innerHTML = `At <b>${escapeHtml(sys)}</b> (not on this route).`;
       return;
     }
@@ -1687,6 +1699,7 @@ function renderRoute(r) {
   lastOurs = r;
   loadDone();
   lastProgIdx = -1;   // #179: fresh route -> scroll to the CMDR position on first sync
+  currentProgIdx = -1;   // #29: clear the map's "you are here" until the first sync
   let header, rows;
   const riskMap = fuelRisks(r);
   // Per-leg fuel (fuel_in_tank after the jump) is present when a ship was
@@ -1737,6 +1750,7 @@ function renderRoute(r) {
     ${r.fuel ? `<div class="fuelbar">${fuelVerdict(r.fuel, r)}</div>` : ""}
     ${injectSummary(r)}
     <div class="summary-actions">
+      <label class="map-opt" title="Show an experimental top-down galaxy map beside the route (beta)"><input type="checkbox" id="routeMapToggle"${mapOn() ? " checked" : ""}> Galaxy map <span class="beta-pill">beta</span></label>
       <div class="sa-right">
         <span class="export-group">
           <select id="exportFmt" title="Export format" aria-label="Export format">
@@ -1759,9 +1773,12 @@ function renderRoute(r) {
         <span id="progStatus" class="tiny"></span>
       </div>
     </details>` : ""}
-    <div class="tablewrap result-table">
-      <table class="responsive-table"><thead><tr>${header}</tr></thead>
-      <tbody>${rows}</tbody></table>
+    <div class="result-cols">
+      <div class="tablewrap result-table">
+        <table class="responsive-table"><thead><tr>${header}</tr></thead>
+        <tbody>${rows}</tbody></table>
+      </div>
+      ${mapOn() ? routeGalaxyAsideHtml() : ""}
     </div>`;
   updateCompareButton();  // enable + set exact/neutron tooltip for the plotted route
   keepCmp.forEach((e) => $("cmpOut").appendChild(e));
@@ -1785,6 +1802,194 @@ function renderRoute(r) {
     syncProgressFromFrontier({ auto: true });
     if (autoProgressOn()) startProgressPoll(); else stopProgressPoll();
   }
+  if (mapOn()) drawRouteGalaxy(r);   // #29: opt-in top-down galaxy slice (beta, off by default)
+}
+
+// #29: the experimental map's markup, shared by renderRoute and the opt-out toggle
+// (which inserts/removes it live without a full re-plot).
+function routeGalaxyAsideHtml() {
+  return `<aside class="route-galaxy-aside">
+    <div class="route-galaxy-cap">Route map <span class="route-galaxy-exp">experimental</span></div>
+    <canvas class="route-galaxy-overview" width="150" height="178" role="img" aria-label="Where this route sits in the whole galaxy, top-down, framed by a box"></canvas>
+    <canvas class="route-galaxy" width="280" height="840" role="img" aria-label="This route zoomed on a top-down view of the galaxy, start to destination"></canvas>
+  </aside>`;
+}
+
+// #29 EXPERIMENT (dev cookie only): the route on a top-down galaxy slice, ZOOMED to
+// the route, ROTATED so start->destination runs vertical (destination up), and
+// CROPPED to it. The ed3d heightmap and the waypoints share one galactic->canvas
+// affine (rotate about the start, scale to fit the rotated bbox, centre it), so the
+// backdrop lines up with the dots. Done legs dim; neutron boosts are brighter.
+function drawRouteGalaxy(r) {
+  const cv = document.querySelector(".route-galaxy");
+  if (!cv || !cv.getContext || !r || !Array.isArray(r.jumps)) return;
+  const ctx = cv.getContext("2d");
+  // Size the strip to the results table: same height as the rows beside it, the
+  // column's CSS width, at device resolution (crisp on retina). Fall back to the
+  // markup dimensions if the layout isn't measurable yet.
+  const aside = cv.closest(".route-galaxy-aside");
+  if (aside && aside.offsetParent === null) return;   // hidden (narrow window): don't draw
+  const resultCols = cv.closest(".result-cols");
+  const twrap = resultCols?.querySelector(".tablewrap");
+  const capEl = aside && aside.querySelector(".route-galaxy-cap");
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cssW = (aside && aside.clientWidth) || 150;
+  const capH = capEl ? capEl.offsetHeight + 6 : 0;
+  // Line the widget up with the table: the zoomed strip spans the table BODY
+  // (first row top to last row bottom), and the overview above it ends at the
+  // first row (set in the onload). Fall back to a simple stack if the rows
+  // aren't measurable yet (first paint).
+  const bodyRows = resultCols?.querySelector(".tablewrap.result-table table tbody")?.rows;
+  let firstRowTop, tbodyH;
+  if (bodyRows && bodyRows.length && resultCols) {
+    const rcTop = resultCols.getBoundingClientRect().top;
+    const r0 = bodyRows[0].getBoundingClientRect();
+    const rN = bodyRows[bodyRows.length - 1].getBoundingClientRect();
+    firstRowTop = r0.top - rcTop;
+    tbodyH = rN.bottom - r0.top;
+  } else {
+    firstRowTop = capH + cssW + 8;
+    tbodyH = (twrap && twrap.offsetHeight) || 450;
+  }
+  const cssH = Math.min(Math.max(tbodyH, 160), 8000);
+  cv.style.position = "absolute"; cv.style.left = "0"; cv.style.top = firstRowTop + "px";
+  cv.style.width = cssW + "px"; cv.style.height = cssH + "px";
+  cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr);
+  const W = cv.width, H = cv.height;
+  // Caption sits just above the overview, so the whole widget reads as one block
+  // in the gutter rather than a label stranded at the top.
+  if (capEl) {
+    capEl.style.position = "absolute"; capEl.style.left = "0"; capEl.style.width = cssW + "px";
+    capEl.style.top = Math.max(0, firstRowTop - cssW - capH) + "px";
+  }
+  const SPAN = 104000;                              // ly the heightmap spans
+  const CORE = { x: 25.2, z: 25899.97 };           // Sagittarius A* (heightmap centre)
+  const legs = r.jumps.filter((j) => j && j.x != null && j.z != null);
+  const sc = r.source_coords || {};
+  const start = (sc.x != null) ? { x: sc.x, z: sc.z } : (legs[0] || null);
+  const end = legs[legs.length - 1];
+  if (!start || !end) return;
+
+  // rotate so start->destination runs top-to-bottom, matching the results table
+  // (row 0 / start at the top, destination at the bottom): the +PI flips it down.
+  const a = Math.atan2(end.x - start.x, end.z - start.z) + Math.PI;
+  const ca = Math.cos(a), sa = Math.sin(a);
+  const rot = (x, z) => ({ rx: (x - start.x) * ca - (z - start.z) * sa,
+                           rz: (x - start.x) * sa + (z - start.z) * ca });
+  const all = [{ x: start.x, z: start.z }, ...legs].map((p) => rot(p.x, p.z));
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  all.forEach((p) => { minX = Math.min(minX, p.rx); maxX = Math.max(maxX, p.rx); minZ = Math.min(minZ, p.rz); maxZ = Math.max(maxZ, p.rz); });
+  // Thin vertical slice: zoom to fit the route LENGTH (rotated +z) to the strip
+  // height, so a short bubble route fills it instead of floating tiny. The small
+  // along-route floor keeps a single-hop plot sane; the width clamp only kicks in
+  // for an off-axis dog-leg so it can never overflow the narrow strip.
+  const padZ = 0.12;
+  const spanX = Math.max(maxX - minX, 40), spanZ = Math.max(maxZ - minZ, 120);
+  const zoom = Math.min(H / (spanZ * (1 + 2 * padZ)), W / (spanX * 1.5));
+  const rcx = (minX + maxX) / 2, rcz = (minZ + maxZ) / 2;   // rotated bbox centre -> canvas centre
+  // galactic (x,z) -> canvas: canvasX = A*x + C*z + E ; canvasY = B*x + D*z + F
+  const A = zoom * ca, B = -zoom * sa, C = -zoom * sa, D = -zoom * ca;
+  const E = W / 2 - zoom * (ca * start.x - sa * start.z) - zoom * rcx;
+  const F = H / 2 + zoom * (sa * start.x + ca * start.z) + zoom * rcz;
+  const px = (x, z) => ({ px: A * x + C * z + E, py: B * x + D * z + F });
+
+  const img = new Image();
+  img.onload = () => {
+    const iw = img.naturalWidth || 256, ih = img.naturalHeight || 256;
+    // image pixel (ix,iy) -> galactic: gx = A1*ix + B1 ; gz = A2*iy + B2
+    const A1 = SPAN / iw, B1 = CORE.x - SPAN / 2, A2 = -SPAN / ih, B2 = CORE.z + SPAN / 2;
+    ctx.clearRect(0, 0, W, H);
+    ctx.save();
+    // compose image -> canvas and blit the heightmap under the same transform as the dots
+    ctx.setTransform(A * A1, B * A1, C * A2, D * A2, A * B1 + C * B2 + E, B * B1 + D * B2 + F);
+    ctx.globalAlpha = 0.95; ctx.imageSmoothingEnabled = true; ctx.drawImage(img, 0, 0);
+    ctx.restore();
+    const pts = [px(start.x, start.z), ...legs.map((j) => px(j.x, j.z))];
+    // Progress split: pts[0]=start, pts[k+1]=leg k, so the CMDR's current waypoint
+    // is pts[cut]. Travelled path is dimmed; the leg still ahead stays bright.
+    const cut = currentProgIdx >= 0 ? Math.min(currentProgIdx + 1, pts.length - 1) : 0;
+    ctx.lineJoin = "round"; ctx.lineWidth = 2 * dpr;
+    const strokeSeg = (from, to, style) => {
+      if (to - from < 1) return;
+      ctx.beginPath(); ctx.moveTo(pts[from].px, pts[from].py);
+      for (let k = from + 1; k <= to; k++) ctx.lineTo(pts[k].px, pts[k].py);
+      ctx.strokeStyle = style; ctx.stroke();
+    };
+    // Travelled legs read like the ticked checkboxes: black line, green dots.
+    strokeSeg(0, cut, "rgba(0,0,0,.85)");                        // travelled (black, like the checkbox)
+    strokeSeg(cut, pts.length - 1, "rgba(96,195,255,.9)");       // remaining (bright)
+    legs.forEach((j, i) => {                                      // waypoint dots
+      const p = px(j.x, j.z);
+      const name = j.system ?? (i === legs.length - 1 ? r.destination : null);
+      const done = name && doneSet.has(name);
+      ctx.beginPath(); ctx.arc(p.px, p.py, (j.neutron_star ? 4 : 2.6) * dpr, 0, Math.PI * 2);
+      ctx.fillStyle = done ? "#53d08a" : (j.neutron_star ? "#60c3ff" : "#eaf3ff");   // --ok green when done
+      ctx.fill();
+    });
+    const s = pts[0], d = pts[pts.length - 1];                   // start ring + destination
+    ctx.lineWidth = 2.4 * dpr;
+    ctx.beginPath(); ctx.arc(s.px, s.py, 7 * dpr, 0, Math.PI * 2); ctx.strokeStyle = "#8fe3ff"; ctx.stroke();
+    ctx.beginPath(); ctx.arc(d.px, d.py, 7 * dpr, 0, Math.PI * 2); ctx.fillStyle = "#fa6d00"; ctx.fill();
+    // "You are here": highlight the CMDR's current waypoint on top of everything.
+    if (currentProgIdx >= 0 && currentProgIdx < legs.length) {
+      const p = px(legs[currentProgIdx].x, legs[currentProgIdx].z);
+      ctx.beginPath(); ctx.arc(p.px, p.py, 4.5 * dpr, 0, Math.PI * 2); ctx.fillStyle = "#eaf3ff"; ctx.fill();
+      ctx.beginPath(); ctx.arc(p.px, p.py, 8.5 * dpr, 0, Math.PI * 2); ctx.lineWidth = 2.4 * dpr; ctx.strokeStyle = "#60c3ff"; ctx.stroke();
+    }
+    // Overview: the WHOLE galaxy top-down with the SEGMENTS-VIEW rectangle (the
+    // exact footprint of the zoomed strip, rotated to match) drawn on it, and a
+    // funnel down to that strip, so the detail below reads as "this patch,
+    // magnified". Same heightmap and SPAN/CORE mapping as the detail, un-rotated.
+    // Its bottom lines up with the first results row (= the strip's top).
+    const ov = aside && aside.querySelector(".route-galaxy-overview");
+    if (ov && ov.getContext) {
+      const octx = ov.getContext("2d");
+      const mapPx = Math.round(cssW * dpr);           // square galaxy map
+      ov.style.position = "absolute"; ov.style.left = "0";
+      ov.style.top = (firstRowTop - cssW) + "px";     // bottom at the first row
+      ov.style.width = cssW + "px"; ov.style.height = cssW + "px";
+      ov.width = mapPx; ov.height = mapPx;
+      const OW = ov.width, OH = ov.height;
+      // galactic (x,z) -> overview pixels (whole heightmap fills the square)
+      const ox = (x) => (x - CORE.x + SPAN / 2) / SPAN * OW;
+      const oy = (z) => (CORE.z + SPAN / 2 - z) / SPAN * OH;
+      octx.clearRect(0, 0, OW, OH);
+      octx.imageSmoothingEnabled = true; octx.globalAlpha = 0.9;
+      octx.drawImage(img, 0, 0, OW, OH); octx.globalAlpha = 1;
+      // the route itself, tiny, for context at galaxy scale
+      octx.lineWidth = 1.5 * dpr; octx.lineJoin = "round";
+      octx.beginPath(); octx.moveTo(ox(start.x), oy(start.z));
+      legs.forEach((j) => octx.lineTo(ox(j.x), oy(j.z)));
+      octx.strokeStyle = "rgba(96,195,255,.85)"; octx.stroke();
+      octx.beginPath(); octx.arc(ox(0), oy(0), 2 * dpr, 0, Math.PI * 2); octx.fillStyle = "#cfe0f5"; octx.fill();   // Sol anchor
+      octx.beginPath(); octx.arc(ox(start.x), oy(start.z), 2.4 * dpr, 0, Math.PI * 2); octx.fillStyle = "#8fe3ff"; octx.fill();
+      octx.beginPath(); octx.arc(ox(end.x), oy(end.z), 2.4 * dpr, 0, Math.PI * 2); octx.fillStyle = "#fa6d00"; octx.fill();
+      // The segments-view rectangle: invert the detail affine at the strip's four
+      // canvas corners to get their galactic (x,z), then map onto the overview.
+      // This is the rotated viewport the strip actually shows, in true orientation.
+      const invDet = A * D - B * C;                   // = -zoom^2
+      const inv = (qx, qy) => ({ x: (D * (qx - E) - C * (qy - F)) / invDet,
+                                 z: (-B * (qx - E) + A * (qy - F)) / invDet });
+      const quad = [inv(0, 0), inv(W, 0), inv(W, H), inv(0, H)]
+        .map((g) => ({ px: ox(g.x), py: oy(g.z) }));
+      // funnel from the quad's two lowest corners down to the strip (full width)
+      const bot = quad.slice().sort((p, q) => q.py - p.py).slice(0, 2).sort((p, q) => p.px - q.px);
+      octx.beginPath();
+      octx.moveTo(bot[0].px, bot[0].py); octx.lineTo(0, OH); octx.lineTo(OW, OH); octx.lineTo(bot[1].px, bot[1].py); octx.closePath();
+      octx.fillStyle = "rgba(250,109,0,.06)"; octx.fill();
+      octx.beginPath(); octx.moveTo(bot[0].px, bot[0].py); octx.lineTo(0, OH);
+      octx.moveTo(bot[1].px, bot[1].py); octx.lineTo(OW, OH);
+      octx.strokeStyle = "rgba(250,109,0,.45)"; octx.lineWidth = 1.2 * dpr; octx.stroke();
+      // the rotated rectangle itself
+      octx.beginPath(); octx.moveTo(quad[0].px, quad[0].py);
+      for (let k = 1; k < 4; k++) octx.lineTo(quad[k].px, quad[k].py);
+      octx.closePath();
+      octx.fillStyle = "rgba(250,109,0,.10)"; octx.fill();
+      octx.strokeStyle = "#fa6d00"; octx.lineWidth = 1.6 * dpr; octx.stroke();
+    }
+  };
+  img.onerror = () => {};
+  img.src = "/static/ed3d/textures/heightmap7.jpg";
 }
 
 // A dedicated line per spansh tool inside #cmpOut, so the Neutron and Galaxy
@@ -1957,15 +2162,39 @@ async function compareGalaxy() {
   } finally { $("cmpGalaxy").classList.remove("querying"); updateCompareButton(); setBusy(false); }
 }
 
-// The EDGIS hero mark with the same staggered blade reveal the header logo uses
-// (.is-searching pulses blink-1/2/3 one after another), for the heavy-load notice.
-const edgisMarkSvg = `<svg class="q-mark is-searching" viewBox="0 0 32 32" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><g stroke-width="15.476"><path class="blink-1" d="m-6.3646e-4 1.5181 10.933 18.936 2.0917-4.0833-1.6164-1.5115z" fill="#eaf3ff"/><path class="blink-2" d="m14.964 30.847 9.2409-19.817-4.5445 0.62868-0.31107 2.191z" fill="#eaf3ff"/><path class="blink-3" d="m32.001 4.5817-21.866 6e-7 2.4904 3.8531 2.1172-0.64411z" fill="#eaf3ff"/></g></svg>`;
+// The EDGIS hero mark, IDENTICAL to the header logo: the solid-blue center is
+// always on, and the three blades fill with the white->blue (#1294d6) gradient
+// and reveal one after another (.is-searching pulses blink-1/2/3 in stagger).
+// The gradient/clip IDs are suffixed -q so they can't collide with the header
+// logo's own <defs> that live on the same page.
+const edgisMarkSvg = `<svg class="q-mark is-searching" viewBox="0 0 32 32" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs><clipPath id="qClip"><path d="m-5.0925-4.878h12.068v11.895h-12.068zm6.174 5.6959a0.19725 0.19725 0 0 0-0.19725-0.19725 0.19725 0.19725 0 0 0-0.19725 0.19725 0.19725 0.19725 0 0 0 0.19725 0.19725 0.19725 0.19725 0 0 0 0.19725-0.19725z"/></clipPath><linearGradient id="qG1" x1=".7491" x2="-.0925" y1="1.0818" y2=".122" gradientTransform="matrix(15.476 0 0 15.476 1.4309 -.37002)" gradientUnits="userSpaceOnUse"><stop stop-color="#fff" offset="0"/><stop stop-color="#1294d6" offset=".84"/></linearGradient><linearGradient id="qG2" x1="1.1779" x2=".87444" y1=".77722" y2="2.0171" gradientTransform="matrix(15.476 0 0 15.476 1.4309 -.37002)" gradientUnits="userSpaceOnUse"><stop stop-color="#fff" offset="0"/><stop stop-color="#1294d6" offset=".84"/></linearGradient><linearGradient id="qG3" x1=".72332" x2="1.9753" y1=".56893" y2=".31996" gradientTransform="matrix(15.476 0 0 15.476 1.4309 -.37002)" gradientUnits="userSpaceOnUse"><stop stop-color="#fff" offset="0"/><stop stop-color="#1294d6" offset=".84"/></linearGradient></defs><path transform="matrix(15.476 0 0 15.476 1.4315 -.40001)" d="m0.87444 2.0171 0.59711-1.2805-0.5873 0.081246 0.27355 0.10095zm-0.96694-1.8951 0.70644 1.2236 0.27031-0.52769-0.2396 0.16618zm2.0678 0.19796-1.4129 4e-8 0.32184 0.49794-0.024115-0.29059z" clip-path="url(#qClip)" fill="#1294d6"/><g stroke-width="15.476"><path class="blink-1" d="m-6.3646e-4 1.5181 10.933 18.936 2.0917-4.0833-1.6164-1.5115z" fill="url(#qG1)"/><path class="blink-2" d="m14.964 30.847 9.2409-19.817-4.5445 0.62868-0.31107 2.191z" fill="url(#qG2)"/><path class="blink-3" d="m32.001 4.5817-21.866 6e-7 2.4904 3.8531 2.1172-0.64411z" fill="url(#qG3)"/></g></svg>`;
 // Frontend plotting queue: on a 429 (server shed the solve under heavy load)
 // show the user their place in line and auto-retry, rather than failing. A
 // manual plot resets the attempt counter; the countdown's auto-retry is plot(true).
 let _queueTimer = null, _queueAttempts = 0;
 const _QUEUE_MAX_ATTEMPTS = 6;
 function clearQueueRetry() { if (_queueTimer) { clearInterval(_queueTimer); _queueTimer = null; } }
+
+// While a solve is in flight (a single POST /route, no server streaming), show the
+// real pipeline PHASES on a timer instead of a frozen "Plotting...". A fast corridor
+// solve only ever shows the first line; a slow neutron/Oracle solve walks the stages
+// (search, thread, fuel), with an elapsed counter so it never looks stuck.
+let _plotTimer = null, _plotStart = 0;
+const _PLOT_PHASES = [
+  { at: 0,  text: "Plotting…" },
+  { at: 3,  text: "Searching the neutron highway…" },
+  { at: 10, text: "Threading the route…" },
+  { at: 24, text: "Checking fuel safety…" },
+  { at: 55, text: "Long route, still plotting…" },
+];
+function renderPlotPhase() {
+  const s = Math.floor((Date.now() - _plotStart) / 1000);
+  let ph = _PLOT_PHASES[0];
+  for (const p of _PLOT_PHASES) if (s >= p.at) ph = p;
+  $("out").innerHTML = `<div class="msg plotting"><span class="plot-phase">${ph.text}</span>${s >= 3 ? `<span class="plot-elapsed">${s}s</span>` : ""}</div>`;
+}
+function startPlotPhases() { _plotStart = Date.now(); renderPlotPhase(); clearInterval(_plotTimer); _plotTimer = setInterval(renderPlotPhase, 1000); }
+function stopPlotPhases() { if (_plotTimer) { clearInterval(_plotTimer); _plotTimer = null; } }
 
 async function plot(isRetry = false) {
   if (!isRetry) { _queueAttempts = 0; clearQueueRetry(); }
@@ -1988,7 +2217,7 @@ async function plot(isRetry = false) {
     cargo: cargoTons(), scoop: scoopMaxLs(), loadout };
   plotSeq++;  // comparisons started from now on belong to this plot
   lastOurs = null;  // so a post-failure spansh compare doesn't show a stale "ours"
-  $("go").disabled = true; setBusy(true); $("out").innerHTML = `<div class="msg">Plotting…</div>`;
+  $("go").disabled = true; setBusy(true); startPlotPhases();
   try {
     let res;
     if (loadout) {
@@ -2037,6 +2266,7 @@ async function plot(isRetry = false) {
     _queueAttempts = 0;
   } catch (e) { $("out").innerHTML = `<div class="msg err">${escapeHtml(e.message || String(e))}</div>`; }
   finally {
+    stopPlotPhases();   // the phase ticker ends with the solve (result/queue/error replaces it)
     // Keep the button disabled if we entered the warming state (503).
     if (!$("go").classList.contains("warming")) $("go").disabled = false;
     setBusy(false);
@@ -2092,6 +2322,7 @@ $("out").addEventListener("change", (e) => {
     if (box.checked) { for (let k = 0; k <= idx; k++) applyDone(boxes[k], true); }
     else { for (let k = idx; k < boxes.length; k++) applyDone(boxes[k], false); }
     saveDone();
+    refreshRouteGalaxy();   // reflect the travelled waypoints on the map
     return;
   }
   const fmt = e.target.closest("#exportFmt");
@@ -2110,6 +2341,16 @@ $("out").addEventListener("change", (e) => {
   if (acopy) {
     localStorage.setItem(AUTOCOPY_LS, acopy.checked ? "1" : "0");
     if (!acopy.checked) pendingCopySys = null;   // drop any queued write
+    return;
+  }
+  const mapT = e.target.closest("#routeMapToggle");   // #29: experimental map opt-out
+  if (mapT) {
+    localStorage.setItem(ROUTEMAP_LS, mapT.checked ? "1" : "0");
+    const cols = $("out").querySelector(".result-cols");
+    const aside = cols && cols.querySelector(".route-galaxy-aside");
+    if (mapT.checked) {
+      if (cols && !aside) { cols.insertAdjacentHTML("beforeend", routeGalaxyAsideHtml()); drawRouteGalaxy(lastOurs); }
+    } else if (aside) { aside.remove(); }
   }
 });
 

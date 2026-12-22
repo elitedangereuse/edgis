@@ -56,6 +56,10 @@
 #panel-route .summary-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center;
                    gap:8px 12px; margin:10px 0 4px; }
 #panel-route .sa-right { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+/* Opt-in "Galaxy map (beta)" toggle: pushed to the left of the action buttons. */
+#panel-route .map-opt { margin-right:auto; display:inline-flex; align-items:center; gap:6px; font-size:.8rem; color:var(--muted); cursor:pointer; user-select:none; }
+#panel-route .map-opt input { accent-color:var(--accent); width:14px; height:14px; margin:0; cursor:pointer; }
+#panel-route .beta-pill { padding:1px 6px; border:1px solid rgba(250,109,0,.5); border-radius:999px; color:#f6bd82; font-size:9px; text-transform:uppercase; letter-spacing:.06em; }
 /* Boxed disclosure style shared by "Ship & options" and "Automation": a bordered
    card with a rotating caret. `details.collapse` (element+class) outranks the plain
    `.shiprow summary` rule so it overrides it wherever both classes are present. */
@@ -71,6 +75,28 @@
 #panel-route .automation-hint { color:var(--muted); font-weight:400; }
 #panel-route .automation-body { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin-top:.4rem; }
 #panel-route #syncProgress { padding:.4rem .7rem; font-size:.8rem; }
+/* #29 (dev/staging): route map parked in the right GUTTER beside the results, so
+   the table keeps its full width (no column-squeeze, no name-wrapping). The .glass
+   panel sets no overflow clip, so an absolute child can sit outside its box;
+   result-cols is the positioning context and the map height is synced to the
+   table in JS (drawRouteGalaxy). */
+#panel-route .result-cols { display:block; position:relative; }
+#panel-route .route-galaxy-aside { position:absolute; top:0; left:100%; margin-left:3rem; width:150px; }
+#panel-route .route-galaxy-cap { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:0 0 6px; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.5px; }
+#panel-route .route-galaxy-exp { padding:1px 7px; border:1px solid rgba(250,109,0,.5); border-radius:999px; color:#f6bd82; font-size:10px; letter-spacing:.06em; }
+#panel-route .route-galaxy { width:100%; height:auto; display:block; border:1px solid var(--line); border-radius:10px;
+  background:#05070d; box-shadow:0 0 0 1px rgba(134,183,215,.15), 0 0 24px rgba(20,44,78,.4); }
+/* Whole-galaxy overview above the zoomed strip (JS absolutely positions it so its
+   bottom meets the first results row = the strip's top). The segments-view box +
+   funnel tie the two together: the detail reads as "this patch, magnified". */
+#panel-route .route-galaxy-overview { display:block; border:1px solid var(--line); border-radius:10px;
+  background:#05070d; box-shadow:0 0 0 1px rgba(134,183,215,.15), 0 0 24px rgba(20,44,78,.4); }
+/* Not enough side gutter (narrow window): hide the experimental map rather than
+   reflowing it under the table. */
+@media (max-width:1150px) {
+  #panel-route .route-galaxy-aside { display:none; }
+  #panel-route .map-opt { display:none; }   /* no gutter room -> hide the opt-in too */
+}
 #panel-route #syncProgress svg { width:14px; height:14px; vertical-align:-2px; margin-right:2px; }
 #panel-route .autoprog { display:inline-flex; align-items:center; gap:5px; font-size:.8rem; color:var(--muted); cursor:pointer; user-select:none; }
 #panel-route .autoprog input { accent-color:var(--ok); width:14px; height:14px; margin:0; cursor:pointer; }
@@ -152,9 +178,12 @@
    blades one after another (same stagger as the hero logo), and the whole line
    stays on one row -- icon | message (shrinks) | cancel. */
 #panel-route .msg.queue { display:flex; align-items:center; gap:10px; flex-wrap:nowrap; }
+/* In-flight plotting phases: animated EDGIS mark | current phase | elapsed (right). */
+#panel-route .msg.plotting { display:flex; align-items:center; gap:10px; }
+#panel-route .plot-elapsed { margin-left:auto; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; opacity:.75; }
 #panel-route .msg.queue .q-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #panel-route .msg.queue #qCancel { flex:none; }
-#panel-route .q-mark { width:22px; height:22px; flex:none; }
+#panel-route .q-mark { width:28px; height:28px; flex:none; }
 #panel-route .q-mark .blink-1, #panel-route .q-mark .blink-2, #panel-route .q-mark .blink-3 { opacity:0; }
 #panel-route .q-mark.is-searching .blink-1 { animation:qblink 1s both infinite; }
 #panel-route .q-mark.is-searching .blink-2 { animation:qblink 1s both infinite; animation-delay:.333s; }
