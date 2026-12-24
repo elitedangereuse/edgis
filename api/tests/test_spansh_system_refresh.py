@@ -191,6 +191,101 @@ def _seed_lookup_cache(dump_module) -> None:
     dump_module.lookup_cache["ring_classes"]["eRingClass_MetalRich"] = 7
 
 
+def test_ingest_system_tolerates_parent_body_server_error(
+    ingestor_module, monkeypatch
+):
+    """A "Null" barycenter-reference parent whose /body fetch 500s (its id64 is
+    the system id64, which Spansh cannot serve as a body) must be skipped, not
+    abort the whole refresh. Regression for a real system (24749025536220)."""
+    from requests import HTTPError
+
+    dump_module = importlib.import_module("feeders.spansh_dump_bodies_ingestor")
+    _seed_lookup_cache(dump_module)
+
+    lone_star_id64 = 936752375136256999
+    system_payload = {
+        "record": {
+            "id64": SYSTEM_ID64,
+            "name": "Test System",
+            "updated_at": "2026-09-28T12:05:11Z",
+            "bodies": [
+                {
+                    "id64": lone_star_id64,
+                    "name": "Test System A",
+                    "type": "Star",
+                }
+            ],
+        }
+    }
+    star_detail = {
+        "record": {
+            "id64": lone_star_id64,
+            "body_id": 1,
+            "name": "Test System A",
+            "type": "Star",
+            # The primary lists the system id64 itself as a "Null" parent.
+            "parents": [{"type": "Null", "id64": SYSTEM_ID64}],
+            "updated_at": "2026-09-28T12:05:11Z",
+        }
+    }
+    payloads = {
+        f"/system/{SYSTEM_ID64}": system_payload,
+        f"/body/{lone_star_id64}": star_detail,
+    }
+    requested: list[str] = []
+
+    def fake_fetch_json(path: str):
+        requested.append(path)
+        if path == f"/body/{SYSTEM_ID64}":
+            error = HTTPError("500 Server Error")
+            error.response = types.SimpleNamespace(status_code=500)
+            raise error
+        return payloads[path]
+
+    monkeypatch.setattr(ingestor_module, "fetch_json", fake_fetch_json)
+
+    connection = _RecordingConnection()
+
+    # Must not raise despite the parent fetch returning 500.
+    ingestor_module.ingest_system(SYSTEM_ID64, connection=connection)
+
+    # The erroring parent was actually attempted, and the primary star still
+    # ingested (body_id 1).
+    assert f"/body/{SYSTEM_ID64}" in requested
+    star_inserts = [
+        params
+        for query, params in connection.cursors[0].statements
+        if "INSERT INTO bodies" in query and params[1] == 1
+    ]
+    assert star_inserts
+
+
+def test_ingest_system_aborts_on_primary_body_server_error(
+    ingestor_module, monkeypatch
+):
+    """A non-404 error on a PRIMARY body (one from the system record, not a
+    parent) must still abort: those are the point of the refresh, so we do not
+    want to silently drop them."""
+    from requests import HTTPError
+
+    dump_module = importlib.import_module("feeders.spansh_dump_bodies_ingestor")
+    _seed_lookup_cache(dump_module)
+
+    def fake_fetch_json(path: str):
+        if path == f"/system/{SYSTEM_ID64}":
+            return SYSTEM_PAYLOAD
+        error = HTTPError("500 Server Error")
+        error.response = types.SimpleNamespace(status_code=500)
+        raise error
+
+    monkeypatch.setattr(ingestor_module, "fetch_json", fake_fetch_json)
+
+    connection = _RecordingConnection()
+
+    with pytest.raises(HTTPError):
+        ingestor_module.ingest_system(SYSTEM_ID64, connection=connection)
+
+
 def test_ingest_system_backfills_incomplete_rings(
     ingestor_module, monkeypatch
 ):
