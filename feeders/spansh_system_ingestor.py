@@ -208,9 +208,24 @@ def ingest_system(
             try:
                 detail_payload = fetch_json(f"/body/{body_id64}")
             except HTTPError as exc:
-                if exc.response is not None and exc.response.status_code == 404:
+                status = (
+                    exc.response.status_code
+                    if exc.response is not None
+                    else None
+                )
+                # Primaries carry the system-record summary; parents are enqueued
+                # with an empty summary (see the queue.append below). A parent that
+                # Spansh cannot serve must be skipped, not abort the whole refresh:
+                # besides the usual 404, a "Null" barycenter-reference parent (whose
+                # id64 is the system id64) can answer 500. remap_parent_ids already
+                # drops any parent we never ingested, so skipping one changes nothing
+                # downstream. A primary body that errors still aborts -- those are
+                # the point of the refresh.
+                if status == 404 or not summary:
                     if verbose:
-                        print(f"Skipping parent {body_id64}: not found on Spansh")
+                        print(
+                            f"Skipping parent {body_id64}: Spansh returned {status}"
+                        )
                     continue
                 raise
             detail_record = detail_payload.get("record") or {}
