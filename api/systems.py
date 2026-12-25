@@ -75,6 +75,29 @@ except Exception as exc:  # pragma: no cover - defensive import fallback
     spansh_ingest_system = None
     _SPANSH_IMPORT_ERROR = str(exc)
 
+_SPANSH_SYSTEM_IMPORT_ERROR: str | None = None
+try:
+    from feeders.spansh_system_refresh import (
+        refresh_system as spansh_refresh_system,
+    )
+except ModuleNotFoundError:
+    import sys
+    from pathlib import Path
+
+    _repo_root = Path(__file__).resolve().parents[1]
+    if str(_repo_root) not in sys.path:
+        sys.path.append(str(_repo_root))
+    try:
+        from feeders.spansh_system_refresh import (
+            refresh_system as spansh_refresh_system,
+        )
+    except ModuleNotFoundError as exc:
+        spansh_refresh_system = None
+        _SPANSH_SYSTEM_IMPORT_ERROR = str(exc)
+except Exception as exc:  # pragma: no cover - defensive import fallback
+    spansh_refresh_system = None
+    _SPANSH_SYSTEM_IMPORT_ERROR = str(exc)
+
 load_dotenv()
 
 EXTERNAL_USER_AGENT = os.getenv("EDGIS_USER_AGENT", "EDGIS")
@@ -390,7 +413,35 @@ async def _run_admin_spansh_refresh(params: dict[str, Any]) -> dict[str, Any]:
     return await refresh_bodies_from_spansh(system_id64=system_id64)
 
 
+async def _run_admin_spansh_system_refresh(
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    system_id64 = _coerce_positive_int_param(params, "system_id64")
+    return await refresh_system_from_spansh(system_id64=system_id64)
+
+
+_SPANSH_SYSTEM_ID_PARAM = {
+    "name": "system_id64",
+    "label": "System ID64",
+    "type": "number",
+    "required": True,
+    "placeholder": "10477373803",
+    "description": "Positive system ID64 to refresh.",
+}
+
 ADMIN_ACTIONS = {
+    # Step 1: create/refresh the systems_big row. Required first for a system
+    # EDDN and the nightly dump never captured -- bodies FK systems_big(id64).
+    "system-spansh-refresh": {
+        "id": "system-spansh-refresh",
+        "label": "Refresh system from Spansh",
+        "description": (
+            "Upsert the system's systems_big row (name, coords, update time)"
+            " from Spansh. Run before refreshing bodies for a missing system."
+        ),
+        "parameters": [dict(_SPANSH_SYSTEM_ID_PARAM)],
+    },
+    # Step 2: refresh the system's bodies (requires the systems_big row above).
     "bodies-spansh-refresh": {
         "id": "bodies-spansh-refresh",
         "label": "Refresh bodies from Spansh",
@@ -398,20 +449,12 @@ ADMIN_ACTIONS = {
             "Re-run the Spansh body ingestor for a system and upsert the"
             " refreshed data into Postgres."
         ),
-        "parameters": [
-            {
-                "name": "system_id64",
-                "label": "System ID64",
-                "type": "number",
-                "required": True,
-                "placeholder": "10477373803",
-                "description": "Positive system ID64 to refresh.",
-            }
-        ],
-    }
+        "parameters": [dict(_SPANSH_SYSTEM_ID_PARAM)],
+    },
 }
 
 ADMIN_ACTION_HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
+    "system-spansh-refresh": _run_admin_spansh_system_refresh,
     "bodies-spansh-refresh": _run_admin_spansh_refresh,
 }
 
@@ -3729,6 +3772,43 @@ async def refresh_bodies_from_spansh(system_id64: int):
             host=DB_HOST, dbname=DB_NAME, user=DB_USER, password=DB_PASSWORD
         ) as connection:
             spansh_ingest_system(system_id64, connection=connection)
+
+    try:
+        await asyncio.to_thread(_run_refresh)
+    except SystemExit:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:  # pragma: no cover - defensive logging path
+        logger.exception(
+            "Failed to refresh system %s from Spansh", system_id64
+        )
+        raise HTTPException(
+            status_code=500, detail="Failed to refresh system from Spansh"
+        ) from exc
+
+    return {"status": "ok", "system_id64": system_id64}
+
+
+# Admin-gated helper for ADMIN_ACTIONS["system-spansh-refresh"]. Upserts the
+# systems_big row from Spansh. Run this first for a system EDDN/the nightly dump
+# never captured, then "Refresh bodies from Spansh" (bodies FK systems_big).
+async def refresh_system_from_spansh(system_id64: int):
+    if system_id64 <= 0:
+        raise HTTPException(
+            status_code=400, detail="system_id64 must be positive"
+        )
+    if spansh_refresh_system is None:
+        detail = "Spansh system refresh unavailable"
+        if _SPANSH_SYSTEM_IMPORT_ERROR:
+            detail = f"{detail}: {_SPANSH_SYSTEM_IMPORT_ERROR}"
+        raise HTTPException(status_code=501, detail=detail)
+
+    def _run_refresh() -> None:
+        with psycopg.connect(
+            host=DB_HOST, dbname=DB_NAME, user=DB_USER, password=DB_PASSWORD
+        ) as connection:
+            spansh_refresh_system(system_id64, connection=connection)
 
     try:
         await asyncio.to_thread(_run_refresh)

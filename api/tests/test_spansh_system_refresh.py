@@ -16,11 +16,20 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 
+_UNSET = object()
+
+
 class _RecordingCursor:
-    def __init__(self) -> None:
+    def __init__(self, connection: "_RecordingConnection") -> None:
         self.statements: list[tuple[str, tuple | None]] = []
-        self.fetch_results: list[tuple] = []
         self.closed = False
+        self._connection = connection
+        # The ingest_system "is this system in systems_big?" precheck runs on
+        # its own cursor; flag it so assertions can skip to the body cursor,
+        # and answer its fetchone from connection.system_present rather than
+        # consuming the shared fetch_results queue (used for ring backfills).
+        self.is_precheck = False
+        self._precheck_result = _UNSET
 
     def __enter__(self) -> "_RecordingCursor":
         return self
@@ -30,9 +39,19 @@ class _RecordingCursor:
 
     def execute(self, query, params=None) -> None:
         self.statements.append((query, params))
+        if "FROM systems_big" in query:
+            self.is_precheck = True
+            self._precheck_result = (
+                (1,) if self._connection.system_present else None
+            )
 
     def fetchone(self):
-        return self.fetch_results.pop(0) if self.fetch_results else None
+        if self._precheck_result is not _UNSET:
+            result = self._precheck_result
+            self._precheck_result = _UNSET
+            return result
+        queue = self._connection.fetch_results
+        return queue.pop(0) if queue else None
 
     def fetchall(self) -> list[tuple]:
         return []
@@ -42,17 +61,29 @@ class _RecordingCursor:
 
 
 class _RecordingConnection:
-    def __init__(self, fetch_results: list[tuple] | None = None) -> None:
+    def __init__(
+        self,
+        fetch_results: list[tuple] | None = None,
+        system_present: bool = True,
+    ) -> None:
         self.cursors: list[_RecordingCursor] = []
+        # Shared across all cursors so the precheck cursor appearing first does
+        # not steal the ring-backfill fetch results from the body cursor.
         self.fetch_results = list(fetch_results or [])
+        self.system_present = system_present
 
     def cursor(self) -> _RecordingCursor:
-        cursor = _RecordingCursor()
-        if self.fetch_results:
-            cursor.fetch_results = self.fetch_results
-            self.fetch_results = []
+        cursor = _RecordingCursor(self)
         self.cursors.append(cursor)
         return cursor
+
+    @property
+    def body_cursor(self) -> _RecordingCursor:
+        """The session's body cursor: the first non-precheck cursor."""
+        for cursor in self.cursors:
+            if not cursor.is_precheck:
+                return cursor
+        return self.cursors[0]
 
     def commit(self) -> None:  # pragma: no cover - no-op stub
         return None
@@ -254,7 +285,7 @@ def test_ingest_system_tolerates_parent_body_server_error(
     assert f"/body/{SYSTEM_ID64}" in requested
     star_inserts = [
         params
-        for query, params in connection.cursors[0].statements
+        for query, params in connection.body_cursor.statements
         if "INSERT INTO bodies" in query and params[1] == 1
     ]
     assert star_inserts
@@ -310,7 +341,7 @@ def test_ingest_system_backfills_incomplete_rings(
 
     backfills = [
         (query, params)
-        for query, params in connection.cursors[0].statements
+        for query, params in connection.body_cursor.statements
         if "UPDATE bodies SET" in query and "COALESCE(ring_class_id" in query
     ]
     assert len(backfills) == 2
@@ -353,7 +384,7 @@ def test_ingest_system_keeps_inferred_rings_when_no_positive_row(
 
     ingestor_module.ingest_system(SYSTEM_ID64, connection=connection)
 
-    body_cursor = connection.cursors[0]
+    body_cursor = connection.body_cursor
     ring_inserts = [
         params
         for query, params in body_cursor.statements
@@ -368,3 +399,133 @@ def test_ingest_system_keeps_inferred_rings_when_no_positive_row(
         for query, _params in body_cursor.statements
         if "UPDATE bodies SET" in query
     )
+
+
+def test_ingest_system_requires_system_row(ingestor_module, monkeypatch):
+    """Honesty fix: refreshing bodies for a system absent from systems_big must
+    raise a clear error (bodies.system_id64 FKs systems_big) instead of letting
+    process_body swallow every FK violation and report a false "ok"."""
+    dump_module = importlib.import_module("feeders.spansh_dump_bodies_ingestor")
+    _seed_lookup_cache(dump_module)
+
+    def fake_fetch_json(path: str):
+        if path == f"/system/{SYSTEM_ID64}":
+            return SYSTEM_PAYLOAD
+        raise AssertionError(f"should not fetch bodies for a missing system: {path}")
+
+    monkeypatch.setattr(ingestor_module, "fetch_json", fake_fetch_json)
+
+    connection = _RecordingConnection(system_present=False)
+
+    with pytest.raises(ValueError, match="not in the database"):
+        ingestor_module.ingest_system(SYSTEM_ID64, connection=connection)
+
+    # Nothing was written: no body upserts were even attempted.
+    assert not any(
+        "INSERT INTO bodies" in query
+        for cursor in connection.cursors
+        for query, _params in cursor.statements
+    )
+
+
+# --- system-level refresh (systems_big row) -------------------------------
+
+SYSTEM_RECORD_PAYLOAD = {
+    "record": {
+        "id64": SYSTEM_ID64,
+        "name": "Col 285 Sector KM-V d2-106",
+        # The /system API returns coordinates as top-level x/y/z scalars.
+        "x": 123.4,
+        "y": -56.7,
+        "z": 890.1,
+        "updated_at": "2026-09-28T12:05:11Z",
+    }
+}
+
+
+@pytest.fixture
+def system_refresh_module(ingestor_module):
+    # Depends on ingestor_module so the shared sys.modules mocks (dotenv etc.)
+    # are installed before importing the system refresh tool.
+    return importlib.import_module("feeders.spansh_system_refresh")
+
+
+def test_refresh_system_upserts_systems_big_row(
+    system_refresh_module, monkeypatch
+):
+    monkeypatch.setattr(
+        system_refresh_module, "fetch_json", lambda path: SYSTEM_RECORD_PAYLOAD
+    )
+
+    connection = _RecordingConnection()
+    system_refresh_module.refresh_system(SYSTEM_ID64, connection=connection)
+
+    upserts = [
+        (query, params)
+        for cursor in connection.cursors
+        for query, params in cursor.statements
+        if "INSERT INTO systems_big" in query
+    ]
+    assert len(upserts) == 1
+    query, params = upserts[0]
+    # Shared merge semantics from spansh_dump_systems_ingestor.
+    assert "ST_SetSRID(ST_MakePoint" in query
+    assert "COALESCE(EXCLUDED.mainstar" in query
+    # mainstar is None (the /system API cannot supply it); coords from x/y/z.
+    assert params == (
+        SYSTEM_ID64,
+        "Col 285 Sector KM-V d2-106",
+        None,
+        123.4,
+        -56.7,
+        890.1,
+        "2026-09-28T12:05:11Z",
+    )
+
+
+def test_refresh_system_requires_coordinates(
+    system_refresh_module, monkeypatch
+):
+    payload = {
+        "record": {
+            "id64": SYSTEM_ID64,
+            "name": "Col 285 Sector KM-V d2-106",
+            "updated_at": "2026-09-28T12:05:11Z",
+        }
+    }
+    monkeypatch.setattr(
+        system_refresh_module, "fetch_json", lambda path: payload
+    )
+
+    connection = _RecordingConnection()
+    with pytest.raises(ValueError, match="no coordinates"):
+        system_refresh_module.refresh_system(
+            SYSTEM_ID64, connection=connection
+        )
+
+    assert not any(
+        "INSERT INTO systems_big" in query
+        for cursor in connection.cursors
+        for query, _params in cursor.statements
+    )
+
+
+def test_refresh_system_requires_name(system_refresh_module, monkeypatch):
+    payload = {
+        "record": {
+            "id64": SYSTEM_ID64,
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0,
+            "updated_at": "2026-09-28T12:05:11Z",
+        }
+    }
+    monkeypatch.setattr(
+        system_refresh_module, "fetch_json", lambda path: payload
+    )
+
+    connection = _RecordingConnection()
+    with pytest.raises(ValueError, match="no name"):
+        system_refresh_module.refresh_system(
+            SYSTEM_ID64, connection=connection
+        )

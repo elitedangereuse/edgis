@@ -93,12 +93,29 @@ def test_normalize_body_merges_summary_fields(spansh_system_module):
 def test_ingest_system_processes_and_remaps(monkeypatch, spansh_system_module):
     module, DummySession = spansh_system_module
 
+    class _PrecheckCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, *_a, **_k):
+            return None
+
+        def fetchone(self):
+            # ingest_system prechecks systems_big membership; report present.
+            return (1,)
+
     class DummyConn:
         def __init__(self):
             self.commit_count = 0
 
         def commit(self):
             self.commit_count += 1
+
+        def cursor(self):
+            return _PrecheckCursor()
 
     bodies_summary = [
         {"id64": 111, "body_id": 11, "type": "Star", "name": "Alpha"},

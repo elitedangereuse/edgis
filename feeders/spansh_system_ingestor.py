@@ -184,6 +184,22 @@ def ingest_system(
         raise SystemExit(f"No bodies found for system {system_id64}.")
 
     session_conn = connection or conn
+
+    # bodies.system_id64 is a FK to systems_big(id64). If the parent system row
+    # is missing, every body upsert fails the FK and process_body swallows it
+    # (rollback + return), so the refresh would commit nothing yet report "ok".
+    # Fail loudly instead: the operator must refresh the system first (see
+    # spansh_system_refresh.py), then refresh its bodies.
+    with session_conn.cursor() as precheck:
+        precheck.execute(
+            "SELECT 1 FROM systems_big WHERE id64 = %s", (system_id64,)
+        )
+        if precheck.fetchone() is None:
+            raise ValueError(
+                f"System {system_id64} is not in the database. Refresh the "
+                "system from Spansh first, then refresh its bodies."
+            )
+
     session = SpanshBodyIngestSession(session_conn, verbose=verbose)
     system_updated = parse_timestamp(system_record.get("updated_at"))
     id64_to_body_id: dict[int, int] = {}

@@ -1784,8 +1784,11 @@ def test_list_admin_actions_success(monkeypatch):
     )
     assert response.status_code == 200
     payload = response.json()
-    assert payload["actions"][0]["id"] == "bodies-spansh-refresh"
-    assert payload["actions"][0]["parameters"][0]["name"] == "system_id64"
+    actions = {action["id"]: action for action in payload["actions"]}
+    assert "bodies-spansh-refresh" in actions
+    assert "system-spansh-refresh" in actions
+    for action in actions.values():
+        assert action["parameters"][0]["name"] == "system_id64"
 
 
 def test_run_admin_action_dispatches_spansh_refresh(monkeypatch):
@@ -1808,6 +1811,30 @@ def test_run_admin_action_dispatches_spansh_refresh(monkeypatch):
     assert response.status_code == 200
     assert response.json() == {
         "action": "bodies-spansh-refresh",
+        "result": {"status": "ok", "system_id64": 42},
+    }
+
+
+def test_run_admin_action_dispatches_system_refresh(monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", "secret-token")
+
+    async def fake_refresh_system_from_spansh(system_id64):
+        return {"status": "ok", "system_id64": system_id64}
+
+    monkeypatch.setattr(
+        systems,
+        "refresh_system_from_spansh",
+        fake_refresh_system_from_spansh,
+    )
+
+    response = client.post(
+        "/admin/actions/system-spansh-refresh",
+        headers={"x-admin-token": "secret-token"},
+        json={"params": {"system_id64": "42"}},
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "action": "system-spansh-refresh",
         "result": {"status": "ok", "system_id64": 42},
     }
 
