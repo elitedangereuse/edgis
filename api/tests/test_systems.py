@@ -218,20 +218,20 @@ def test_cmdr_submissions_sync_maps_medal_state(monkeypatch):
     # columns: market_id, station_name, station_type, system_id64, system_name,
     #          proposed_parent_body_id, created_at, confirmed_parent_body_id, locked
     rows = [
-        (111, "Jameson Memorial", "Ocellus", 1234, "Shinrarta", 5, ts, 5, True),   # locked + matches -> confirmed
-        (222, "Watson Station", "Coriolis", 1234, "Shinrarta", 3, ts, 3, False),   # matches but unlocked -> unconfirmed
+        (111, "Jameson Memorial", "Ocellus", 1234, "Shinrarta", 5, ts, 5, True),   # confirmed + matches -> confirmed
+        (222, "Watson Station", "Coriolis", 1234, "Shinrarta", 3, ts, 3, False),   # confirmed + matches (lock no longer required) -> confirmed
         (333, "Lone Outpost", "Orbis", 1234, "Shinrarta", 7, ts, None, False),     # no confirmed row -> unconfirmed
-        (444, "Wrong Guess", "Outpost", 1234, "Shinrarta", 9, ts, 2, True),        # locked but guess lost -> unconfirmed
+        (444, "Wrong Guess", "Outpost", 1234, "Shinrarta", 9, ts, 2, True),        # confirmed but guess lost -> unconfirmed
     ]
     _patch_db(monkeypatch, rows=rows)
     out = systems._station_hunt_cmdr_submissions_sync("CMDR Test", 500)
     assert [r["market_id"] for r in out] == [111, 222, 333, 444]
     assert [r["state"] for r in out] == [
-        "confirmed", "unconfirmed", "unconfirmed", "unconfirmed"
+        "confirmed", "confirmed", "unconfirmed", "unconfirmed"
     ]
     assert out[0]["matches_confirmed"] is True and out[0]["confirmed"] is True
     assert out[2]["confirmed"] is False
-    assert out[3]["matches_confirmed"] is False  # locked, but a different parent won
+    assert out[3]["matches_confirmed"] is False  # confirmed, but a different parent won
     assert out[0]["created_at"] == ts.isoformat()
 
 

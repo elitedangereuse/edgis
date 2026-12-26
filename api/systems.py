@@ -3605,10 +3605,12 @@ def _station_hunt_cmdr_submissions_sync(
                 locked = bool(r[8])
                 confirmed = confirmed_parent is not None
                 matches = confirmed and confirmed_parent == proposed
-                # Medal vocabulary mirrors the sysmap: white once the hunt has
-                # concluded (locked) on the parent this commander proposed; yellow
-                # ("unconfirmed") while the week is live or their guess did not win.
-                state = "confirmed" if (locked and matches) else "unconfirmed"
+                # Medal vocabulary mirrors the sysmap: white once consensus
+                # (quorum + plurality) has confirmed the parent this commander
+                # proposed; yellow ("unconfirmed") while no consensus exists yet
+                # or their guess did not win. The weekly rotation no longer locks
+                # placements, so "confirmed" -- not "locked" -- is the payoff.
+                state = "confirmed" if matches else "unconfirmed"
                 rows.append(
                     {
                         "market_id": r[0],
